@@ -31,13 +31,26 @@ export interface TermEntry {
   alternate: boolean;
   /** The pane changed size since this terminal was last redrawn from tmux: it needs a restore. */
   stale: boolean;
+  /**
+   * A restore is being written: the terminal is reset to the normal screen and then put back
+   * on the screen the pane is on. Those switches are ours, not the program's.
+   */
+  restoring: boolean;
 }
 
 export interface TerminalHooks {
   /** Whether keystrokes typed into this pane's terminal should go to the server. */
   isRaw(connId: string, paneId: string): boolean;
-  /** The pane switched to / from the alternate screen. */
-  onAltChange(connId: string, paneId: string, alternate: boolean): void;
+  /**
+   * The pane is on / off the alternate screen. `restored`: this was learned from a redraw
+   * (the pane was already like that when we looked), not from the program switching just now.
+   */
+  onAltChange(
+    connId: string,
+    paneId: string,
+    alternate: boolean,
+    restored: boolean,
+  ): void;
   /** A key was typed into the terminal while in composer mode: move focus to the composer. */
   redirectToComposer(): void;
   /** Raw-mode keystrokes / data. */
@@ -233,9 +246,21 @@ class TerminalRegistry {
       this.useWebgl(entry);
       const p = this.pending.get(key);
       this.pending.delete(key);
-      if (p) for (const c of p.chunks) entry.term.write(c);
+      const e = entry;
+      if (p?.restored) {
+        // The buffered chunks begin with a restore: where it ends up is the pane's state.
+        e.restoring = true;
+        p.chunks.forEach((c, i) =>
+          e.term.write(
+            c,
+            i === p.chunks.length - 1 ? () => this.endRestore(e) : undefined,
+          ),
+        );
+      } else {
+        if (p) for (const c of p.chunks) e.term.write(c);
+        this.syncAlt(e);
+      }
       needsRestore = !p?.restored;
-      this.syncAlt(entry);
     } else {
       entry.term.refresh(0, entry.term.rows - 1);
       // Resized while it was out of view: what it shows was laid out for another size.
@@ -278,10 +303,11 @@ class TerminalRegistry {
     const entry = this.entries.get(key);
     if (entry) {
       entry.stale = false;
+      entry.restoring = true;
       entry.term.reset();
       if (pre) entry.term.write(pre);
       entry.term.write(data);
-      entry.term.write(post, () => this.syncAlt(entry));
+      entry.term.write(post, () => this.endRestore(entry));
       return;
     }
     this.pending.set(key, {
@@ -348,11 +374,18 @@ class TerminalRegistry {
     }
   }
 
-  private syncAlt(entry: TermEntry) {
+  private syncAlt(entry: TermEntry, restored = false) {
+    if (entry.restoring) return;
     const alt = entry.term.buffer.active.type === "alternate";
     if (alt === entry.alternate) return;
     entry.alternate = alt;
-    this.hooks?.onAltChange(entry.connId, entry.paneId, alt);
+    this.hooks?.onAltChange(entry.connId, entry.paneId, alt, restored);
+  }
+
+  /** The last chunk of a restore has been parsed: report the screen the pane is on, once. */
+  private endRestore(entry: TermEntry) {
+    entry.restoring = false;
+    this.syncAlt(entry, true);
   }
 
   private create(connId: string, paneId: string): TermEntry {
@@ -386,6 +419,7 @@ class TerminalRegistry {
       el,
       alternate: false,
       stale: false,
+      restoring: false,
     };
 
     // xterm draws no cursor until the terminal has been focused or switched screens once. In

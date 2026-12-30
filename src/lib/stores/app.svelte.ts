@@ -153,6 +153,22 @@ export function activePane(c: Conn): PaneInfo | undefined {
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+const PREFER_INPUT_KEY = "paneline.preferInput";
+function loadPreferInput(): Record<string, boolean> {
+  try {
+    const ids: unknown = JSON.parse(
+      localStorage.getItem(PREFER_INPUT_KEY) ?? "[]",
+    );
+    if (Array.isArray(ids))
+      return Object.fromEntries(
+        ids.filter((x) => typeof x === "string").map((id) => [id, true]),
+      );
+  } catch {
+    // No storage, or not what we wrote: start empty.
+  }
+  return {};
+}
+
 type SendItem =
   | { kind: "raw"; paneId: string; data: string }
   | {
@@ -216,6 +232,10 @@ class AppStore {
   appActive = $state(true);
   /** paneKey -> manual raw-mode choice; cleared on the next screen switch. */
   rawOverride = $state<Record<string, boolean>>({});
+  /** paneKey -> the pane was already on the alternate screen when it was (re)drawn. */
+  altBase = $state<Record<string, boolean>>({});
+  /** Friend ids whose full-screen program the user talks to through the input box. */
+  preferInput = $state<Record<string, boolean>>(loadPreferInput());
 
   /** Registered by the Composer / TerminalView / ChatList components. */
   focusComposer: () => void = () => {};
@@ -892,9 +912,20 @@ class AppStore {
     return this.conns.find((c) => c.id === connId);
   }
 
+  /**
+   * Raw mode of a pane: what the user chose, else automatic. It is automatic while a program
+   * that *switched* to the alternate screen is up (vim, less, htop: they need every key).
+   * A program that was already there when the chat connected is the agent's own interface
+   * (Codex draws on the alternate screen), and gets the input box like any other agent; so
+   * does a friend for whom the user has gone back to the input box before.
+   */
   isRaw(connId: string, paneId: string): boolean {
     const k = paneKey(connId, paneId);
-    return this.rawOverride[k] ?? this.alt[k] ?? false;
+    const chosen = this.rawOverride[k];
+    if (chosen !== undefined) return chosen;
+    if (!this.alt[k] || this.altBase[k]) return false;
+    const friendId = this.byId(connId)?.friendId;
+    return !(friendId && this.preferInput[friendId]);
   }
 
   /** Raw mode of the shown connection's active pane. */
@@ -911,6 +942,19 @@ class AppStore {
     const k = paneKey(c.id, p.id);
     const next = !this.isRaw(c.id, p.id);
     this.rawOverride[k] = next;
+    // Back to the input box under a full-screen program: this friend's program is one to
+    // talk to, not one to drive. Remember it, so raw mode doesn't come back by itself.
+    if (!next && this.alt[k] && !this.preferInput[c.friendId]) {
+      this.preferInput[c.friendId] = true;
+      try {
+        localStorage.setItem(
+          PREFER_INPUT_KEY,
+          JSON.stringify(Object.keys(this.preferInput)),
+        );
+      } catch {
+        // Kept for this run only.
+      }
+    }
     if (next) this.focusTerminal();
     else this.focusComposer();
   }
@@ -1009,14 +1053,21 @@ class AppStore {
     });
     terminals.hooks = {
       isRaw: (connId, paneId) => this.isRaw(connId, paneId),
-      onAltChange: (connId, paneId, alternate) => {
+      onAltChange: (connId, paneId, alternate, restored) => {
         const k = paneKey(connId, paneId);
         this.alt[k] = alternate;
-        delete this.rawOverride[k];
+        if (restored) {
+          // Seen in a redraw: the pane was already like this. Nothing the user chose changes.
+          this.altBase[k] = alternate;
+        } else {
+          // The program switched screens just now: the automatic choice applies afresh.
+          this.altBase[k] = false;
+          delete this.rawOverride[k];
+        }
         const c = this.shown;
         const p = c && activePane(c);
         if (c?.id === connId && p?.id === paneId) {
-          if (alternate) this.focusTerminal();
+          if (this.isRaw(connId, paneId)) this.focusTerminal();
           else this.focusComposer();
         }
       },
@@ -1367,6 +1418,8 @@ class AppStore {
         if (k.startsWith(id + "/")) delete this.alt[k];
       for (const k of Object.keys(this.rawOverride))
         if (k.startsWith(id + "/")) delete this.rawOverride[k];
+      for (const k of Object.keys(this.altBase))
+        if (k.startsWith(id + "/")) delete this.altBase[k];
       if (live) {
         try {
           await api.disconnect(id);

@@ -160,6 +160,16 @@ cd .. && scripts/check-mac.sh    # type-check and lint the Tauri layer for macOS
 scripts/check-win.sh             # the same for Windows
 ```
 
+### When raw mode switches on by itself
+
+Raw mode (every key goes to the pane) is what the user chose, else automatic: on while a
+program that _switched_ to the alternate screen is up (vim, less, htop). A pane that was
+already on the alternate screen when it was drawn from tmux is the agent's own interface
+(Codex draws there) and keeps the input box; so does a friend for whom the user went back to
+the input box under a full-screen program before (`paneline.preferInput` in localStorage).
+A redraw resets xterm to the normal screen and puts it back: `terminals.ts` reports no
+screen switch for that (`restoring`), otherwise every resize would undo the user's choice.
+
 ### Speech to text (`voice.rs`)
 
 The UI records in the webview (`getUserMedia` + `MediaRecorder`), resamples to a WAV (PCM,

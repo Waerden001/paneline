@@ -241,6 +241,14 @@
     return () => window.removeEventListener("keydown", onKey, true);
   });
 
+  /** A press on the box outside its controls (the padding, the gaps of the button row). */
+  function boxMouseDown(e: MouseEvent) {
+    const el = e.target as HTMLElement;
+    if (el === ta || el.closest("button")) return;
+    e.preventDefault();
+    ta?.focus();
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (!ta || e.isComposing) return;
     if (
@@ -356,7 +364,10 @@
         </button>
       </div>
     {/if}
-    <div class="input-row">
+    <!-- One box: the text on top, the buttons inside it at the bottom right. A click on the
+         empty part of the button row goes to the text. -->
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="box" onmousedown={boxMouseDown}>
       <textarea
         bind:this={ta}
         bind:value={() => conn.draft, (v) => app.editDraft(conn, v)}
@@ -377,134 +388,136 @@
         autocomplete="off"
         autocapitalize="off"
         {onkeydown}></textarea>
-      <div class="actions">
-        <div class="voice" class:rec={recording}>
-          <button
-            type="button"
-            class="mode mic"
-            class:rec={recording}
-            aria-pressed={recording}
-            aria-label={recording
-              ? t("结束录音并识别", "Finish and transcribe")
-              : t("语音输入", "Voice input")}
-            title={recording
-              ? t(
-                  `再点一次结束并识别（${shortcut("D")}），Esc 取消`,
-                  `Click again to finish and transcribe (${shortcut("D")}); Esc cancels`,
-                )
-              : t(
-                  `语音输入：点一下开始说，再点一下结束，文字进入输入框（${shortcut("D")}）`,
-                  `Voice input: click, speak, click again; the words go into the input (${shortcut("D")})`,
-                )}
-            disabled={transcribing}
-            onmousedown={(e) => e.preventDefault()}
-            onclick={() => void voice.toggle()}
-          >
-            {#if transcribing}
-              <span class="spin" aria-hidden="true"></span>
-              <span class="mic-text">{t("识别中", "Transcribing")}</span>
-            {:else if recording}
-              <span
-                class="meter"
-                style:--level={voice.level.toFixed(2)}
-                aria-hidden="true"
-              ></span>
-              <span class="mic-text time">{clock}</span>
-            {:else}
-              <svg
-                width="13"
-                height="13"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-              >
-                <rect
-                  x="5.75"
-                  y="1.5"
-                  width="4.5"
-                  height="8"
-                  rx="2.25"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                />
-                <path
-                  d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                  stroke-linecap="round"
-                />
-              </svg>
-            {/if}
-          </button>
-          {#if voice.phase === "idle"}
+      <div class="bar">
+        <div class="actions">
+          <div class="voice" class:rec={recording}>
             <button
               type="button"
-              class="mode gear"
-              aria-label={t("语音设置", "Voice settings")}
-              title={t("语音设置", "Voice settings")}
+              class="mode mic"
+              class:rec={recording}
+              aria-pressed={recording}
+              aria-label={recording
+                ? t("结束录音并识别", "Finish and transcribe")
+                : t("语音输入", "Voice input")}
+              title={recording
+                ? t(
+                    `再点一次结束并识别（${shortcut("D")}），Esc 取消`,
+                    `Click again to finish and transcribe (${shortcut("D")}); Esc cancels`,
+                  )
+                : t(
+                    `语音输入：点一下开始说，再点一下结束，文字进入输入框（${shortcut("D")}）`,
+                    `Voice input: click, speak, click again; the words go into the input (${shortcut("D")})`,
+                  )}
+              disabled={transcribing}
               onmousedown={(e) => e.preventDefault()}
-              onclick={() => voice.openSettings()}
+              onclick={() => void voice.toggle()}
             >
-              <svg
-                width="11"
-                height="11"
-                viewBox="0 0 16 16"
-                aria-hidden="true"
-              >
-                <path
-                  d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.5"
-                  stroke-linecap="round"
-                />
-                <circle
-                  cx="10.5"
-                  cy="4.5"
-                  r="1.6"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                />
-                <circle
-                  cx="5.5"
-                  cy="11.5"
-                  r="1.6"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.4"
-                />
-              </svg>
+              {#if transcribing}
+                <span class="spin" aria-hidden="true"></span>
+                <span class="mic-text">{t("识别中", "Transcribing")}</span>
+              {:else if recording}
+                <span
+                  class="meter"
+                  style:--level={voice.level.toFixed(2)}
+                  aria-hidden="true"
+                ></span>
+                <span class="mic-text time">{clock}</span>
+              {:else}
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <rect
+                    x="5.75"
+                    y="1.5"
+                    width="4.5"
+                    height="8"
+                    rx="2.25"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                  />
+                  <path
+                    d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              {/if}
             </button>
-          {/if}
+            {#if voice.phase === "idle"}
+              <button
+                type="button"
+                class="mode gear"
+                aria-label={t("语音设置", "Voice settings")}
+                title={t("语音设置", "Voice settings")}
+                onmousedown={(e) => e.preventDefault()}
+                onclick={() => voice.openSettings()}
+              >
+                <svg
+                  width="11"
+                  height="11"
+                  viewBox="0 0 16 16"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                  />
+                  <circle
+                    cx="10.5"
+                    cy="4.5"
+                    r="1.6"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                  />
+                  <circle
+                    cx="5.5"
+                    cy="11.5"
+                    r="1.6"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                  />
+                </svg>
+              </button>
+            {/if}
+          </div>
+          {@render forwardButton()}
+          <button
+            type="button"
+            class="mode"
+            aria-pressed={false}
+            title={t(
+              "直通模式：按键直接发给终端（Ctrl+`）",
+              "Raw mode: keys go straight to the terminal (Ctrl+`)",
+            )}
+            disabled={!connected}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => app.toggleRaw()}
+          >
+            <span class="led" aria-hidden="true"></span>{t("直通", "Raw")}
+            <kbd>⌃`</kbd>
+          </button>
+          <button
+            type="button"
+            class="btn primary send"
+            title={t("发送（Enter）", "Send (Enter)")}
+            disabled={!connected}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={submit}
+          >
+            {t("发送", "Send")}
+          </button>
         </div>
-        {@render forwardButton()}
-        <button
-          type="button"
-          class="mode"
-          aria-pressed={false}
-          title={t(
-            "直通模式：按键直接发给终端（Ctrl+`）",
-            "Raw mode: keys go straight to the terminal (Ctrl+`)",
-          )}
-          disabled={!connected}
-          onmousedown={(e) => e.preventDefault()}
-          onclick={() => app.toggleRaw()}
-        >
-          <span class="led" aria-hidden="true"></span>{t("直通", "Raw")}
-          <kbd>⌃`</kbd>
-        </button>
-        <button
-          type="button"
-          class="btn primary send"
-          title={t("发送（Enter）", "Send (Enter)")}
-          disabled={!connected}
-          onmousedown={(e) => e.preventDefault()}
-          onclick={submit}
-        >
-          {t("发送", "Send")}
-        </button>
       </div>
     </div>
   {/if}
@@ -588,10 +601,33 @@
     font-size: 10px;
     color: var(--text-3);
   }
-  .input-row {
+  .box {
     display: flex;
-    align-items: flex-end;
-    gap: 8px;
+    flex-direction: column;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--surface);
+    cursor: text;
+  }
+  .box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  /* The button row, inside the box under the text. */
+  .bar {
+    flex: none;
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 6px 6px;
+  }
+  /* In the box the buttons are quiet until pointed at; Send keeps its colour. */
+  .bar .mode {
+    border-color: transparent;
+    background: transparent;
+  }
+  .bar .mode:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--hover-veil);
   }
   /* The microphone and its settings: one control in two parts. */
   .voice {
@@ -688,8 +724,9 @@
     flex: none;
     display: flex;
     align-items: center;
-    gap: 6px;
-    height: 38px;
+    gap: 4px;
+    height: 28px;
+    cursor: default;
   }
   textarea::placeholder {
     white-space: nowrap;
@@ -697,13 +734,14 @@
     text-overflow: ellipsis;
   }
   textarea {
-    flex: 1;
+    flex: none;
+    width: 100%;
     resize: none;
-    min-height: 38px;
-    padding: 8px 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--surface);
+    min-height: 32px;
+    padding: 8px 10px 4px;
+    border: none;
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: transparent;
     color: var(--text-1);
     font-size: 13px;
     line-height: 20px;
@@ -711,10 +749,7 @@
     overflow-y: hidden;
     min-width: 0;
   }
-  textarea:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
+  /* The focus ring is the box's (`.box:focus-within`). */
   .raw-bar {
     display: flex;
     align-items: center;
