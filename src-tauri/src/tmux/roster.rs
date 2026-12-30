@@ -32,8 +32,9 @@ const RETRY: [Duration; 5] = [
 ];
 /// Polls without new output after which a busy agent counts as quiet.
 const QUIET_POLLS: u8 = 2;
-/// Polls with new output, within one busy spell, that make the spell a turn. Fewer is a blip
-/// (a status line refreshing, a redraw after a resize) and leaves `turn_end` alone.
+/// Polls with new output, within one spell, that make the agent count as working (and the
+/// spell, once it ends, as a turn). Fewer is a blip and shows nothing: an idle Codex redraws
+/// its interface about once a minute, a status line refreshes, a resize causes a repaint.
 const TURN_POLLS: u8 = 2;
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -88,17 +89,22 @@ impl Tracker {
                 t.fresh = false;
                 t.quiet = 0;
                 t.changed = t.changed.saturating_add(1);
-                t.working = true;
+                t.working = t.changed >= TURN_POLLS;
             } else {
                 t.quiet = t.quiet.saturating_add(1);
+                // What it did before we looked: for a program that writes line by line, its
+                // last output is when it last said something. A full-screen program redraws
+                // itself while idle, so its last output says nothing: no baseline for it.
                 if t.fresh {
-                    // Quiet when first seen: whatever it did last ended then.
+                    // Quiet when first seen.
                     t.fresh = false;
-                    t.turn_end = Some(a.activity);
+                    if !a.fullscreen {
+                        t.turn_end = Some(a.activity);
+                    }
                 }
                 if t.quiet >= QUIET_POLLS {
                     // A turn ended; or it has settled for the first time since we saw it.
-                    if (t.working && t.changed >= TURN_POLLS) || t.turn_end.is_none() {
+                    if t.working || (t.turn_end.is_none() && !a.fullscreen) {
                         t.turn_end = Some(a.activity);
                     }
                     t.working = false;
@@ -617,6 +623,7 @@ mod tests {
             working: false,
             turn_end: None,
             bell: false,
+            fullscreen: false,
             pane_id: "%0".into(),
             command: "claude".into(),
             cwd: "/".into(),
@@ -651,7 +658,8 @@ mod tests {
     fn a_turn_ends_when_output_stops() {
         let r = run(&[100, 100, 102, 104, 106, 106, 106, 106]);
         assert_eq!(r[1], (false, Some(100)));
-        assert_eq!(r[2], (true, Some(100))); // busy from the first new output
+        assert_eq!(r[2], (false, Some(100))); // one poll with output could be a blip
+        assert_eq!(r[3], (true, Some(100))); // two: it is working
         assert_eq!(r[4], (true, Some(100)));
         assert_eq!(r[5], (true, Some(100))); // one quiet poll is not the end yet
         assert_eq!(r[6], (false, Some(106))); // two are
@@ -659,18 +667,19 @@ mod tests {
     }
 
     #[test]
-    fn a_blip_is_not_a_turn() {
-        // One poll with new output (status line, redraw): busy for a moment, no turn.
-        let r = run(&[100, 100, 130, 130, 130, 130]);
-        assert_eq!(r[2], (true, Some(100)));
-        assert_eq!(r[4], (false, Some(100)));
+    fn a_blip_shows_nothing() {
+        // One poll with new output, then quiet (an idle Codex redrawing itself once a minute,
+        // a status line, a repaint after a resize): never working, no turn.
+        let r = run(&[100, 100, 130, 130, 130, 130, 190, 190, 190]);
+        assert!(r.iter().all(|x| !x.0), "{r:?}");
+        assert!(r[1..].iter().all(|x| x.1 == Some(100)), "{r:?}");
     }
 
     #[test]
     fn sparse_output_is_one_turn() {
-        // Output every other poll: one busy spell, a turn at its end.
+        // Output every other poll: one spell; working from its second poll with output.
         let r = run(&[100, 100, 102, 102, 106, 106, 106]);
-        assert!(r[2].0 && r[3].0 && r[4].0 && r[5].0);
+        assert!(!r[2].0 && !r[3].0 && r[4].0 && r[5].0);
         assert_eq!(r[6], (false, Some(106)));
     }
 
@@ -678,7 +687,8 @@ mod tests {
     fn busy_when_first_seen() {
         let r = run(&[100, 102, 104, 104, 104]);
         assert_eq!(r[0], (false, None));
-        assert_eq!(r[1], (true, None));
+        assert_eq!(r[1], (false, None));
+        assert_eq!(r[2], (true, None));
         assert_eq!(r[4], (false, Some(104)));
     }
 
@@ -686,9 +696,26 @@ mod tests {
     fn a_blip_when_first_seen_still_gives_a_baseline() {
         // Its shell was still starting up: once it settles, that is where it stands.
         let r = run(&[100, 102, 102, 102, 102]);
-        assert_eq!(r[1], (true, None));
+        assert_eq!(r[1], (false, None));
         assert_eq!(r[3], (false, Some(102)));
         assert_eq!(r[4], (false, Some(102)));
+    }
+
+    #[test]
+    fn a_fullscreen_program_has_no_baseline() {
+        // Codex idles on the alternate screen and redraws about once a minute: when first
+        // seen, its last output is no sign of a turn. A turn seen live still counts.
+        let mut t = Tracker::default();
+        let mut seen = Vec::new();
+        for a in [100, 100, 100, 160, 160, 160, 200, 202, 204, 204, 204] {
+            let mut v = [agent("codex", a)];
+            v[0].fullscreen = true;
+            t.apply(&mut v);
+            seen.push((v[0].working, v[0].turn_end));
+        }
+        assert!(seen[..7].iter().all(|x| *x == (false, None)), "{seen:?}");
+        assert_eq!(seen[7], (true, None));
+        assert_eq!(seen[10], (false, Some(204)));
     }
 
     #[test]

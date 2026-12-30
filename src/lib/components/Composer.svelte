@@ -251,11 +251,11 @@
 
   function onkeydown(e: KeyboardEvent) {
     if (!ta || e.isComposing) return;
-    // Shift+Enter sends; plain Enter is a new line, so a message can be written and
-    // rearranged over several lines without sending it by accident.
+    // Enter sends, Shift+Enter is a new line: the convention of the chat apps people use
+    // next to this one.
     if (
       e.key === "Enter" &&
-      e.shiftKey &&
+      !e.shiftKey &&
       !e.altKey &&
       !e.metaKey &&
       !e.ctrlKey
@@ -383,8 +383,8 @@
           : transcribing
             ? t("正在识别…", "Transcribing…")
             : t(
-                "输入消息 — Enter 换行，⇧Enter 发送，↑ 历史",
-                "Message: Enter starts a new line, ⇧Enter sends, ↑ recalls history",
+                "输入消息 — Enter 发送，⇧Enter 换行，↑ 历史",
+                "Message: Enter sends, ⇧Enter starts a new line, ↑ recalls history",
               )}
         spellcheck="false"
         autocomplete="off"
@@ -512,7 +512,7 @@
           <button
             type="button"
             class="btn primary send"
-            title={t("发送（⇧Enter）", "Send (⇧Enter)")}
+            title={t("发送（Enter）", "Send (Enter)")}
             disabled={!connected}
             onmousedown={(e) => e.preventDefault()}
             onclick={submit}

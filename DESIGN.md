@@ -136,9 +136,7 @@ HostKeyAlias, AddKeysToAgent, Compression, IPQoS`). Never allow `ProxyCommand`,
   tab, Test button showing ssh's own error text), active connection with status dot.
 - Main: tab bar of tmux windows (+ new window), pane switcher when a window has several panes
   (only the active pane is rendered in v1), xterm.js terminal (fit addon), reconnect banner.
-- Bottom: composer. Shift+Enter sends, Enter is a new line (PaneLine: messages to agents are
-  often several lines; upstream Paneline has it the other way round), local history (↑/↓ at
-  the edges).
+- Bottom: composer. Enter sends, Shift+Enter newline, local history (↑/↓ at the edges).
   Single-line short text is sent as keys + CR; long or multi-line text as bracketed paste
   when the pane has bracketed paste on (xterm `modes.bracketedPasteMode`), then CR.
   Raw-mode toggle (Ctrl+`), auto-on while the pane is on the alternate screen; quick keys:
@@ -245,10 +243,19 @@ own session. Every 2 s (and after our own actions) the link runs `list-panes -a`
   their windows) or a lone session. `key` = group or session name; `sessions` = members, most
   recently used first; `sessions[0]` is the one to attach to.
 - `working` / `turnEnd` come from how `window_activity` moves between polls (`Tracker`), never
-  from a clock: busy from the first poll with new output; quiet after 2 polls without; a busy
-  spell with new output in at least 2 polls is a _turn_, and `turnEnd` is the activity time when
-  it went quiet. A single poll with output (status line, redraw) is a blip and leaves `turnEnd`
-  alone. First seen quiet: `turnEnd = activity`.
+  from a clock. A spell of output counts once new output was seen in at least 2 polls (one
+  quiet poll in between is allowed): the agent is `working` from then until 2 polls pass
+  without output, and `turnEnd` becomes the activity time at which it went quiet. A single
+  poll with output is a blip and changes nothing: an idle Codex redraws itself about once a
+  minute, a status line refreshes, a resize causes a repaint. First seen quiet:
+  `turnEnd = activity`. (The UI shows a friend as working at once for a few seconds after a
+  message is sent to it, to cover the two polls.)
+- A full-screen program (`fullscreen`: the shown pane is on the alternate screen, as Codex is)
+  gets no `turnEnd` from the time before the link saw it: such programs redraw while idle, so
+  their last output is no sign of a turn. Turns seen live count for every program.
+- The chat list is ordered by the last interaction on the UI's own clock: a message you sent
+  (`lastUsed`; keys typed in raw mode count) or a turn the UI saw end (`repliedAt`, kept in
+  localStorage). Host-reported times don't order the list.
 - `bell` = tmux's `window_bell_flag`.
 - A link never gives up: `status: error` with ssh's or tmux's message, then retries (3 s … 60 s).
 - Actions over the link: `create_agent` (name must be free as a session and as a group; `~/` is

@@ -425,6 +425,7 @@ export function createMockBackend(): { api: Api; events: Events } {
     working: false,
     turnEnd: t0 - ago,
     bell: false,
+    fullscreen: command === "codex",
     paneId: `%${paneIds++}`,
     command,
     cwd,

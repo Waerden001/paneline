@@ -557,6 +557,7 @@ pub fn roster_format() -> String {
         "#{pane_current_command}",
         "#{pane_current_path}",
         "#{@paneline_id}",
+        "#{alternate_on}",
         "#{pane_title}",
     ]
     .join(&SEP.to_string())
@@ -578,13 +579,14 @@ pub struct RosterRow {
     pub command: String,
     pub cwd: String,
     pub aid: String,
+    pub alternate: bool,
     pub title: String,
 }
 
 pub fn parse_roster_line(line: &[u8]) -> Option<RosterRow> {
     let s = String::from_utf8_lossy(line);
-    let f: Vec<&str> = s.trim_end_matches('\r').splitn(15, SEP).collect();
-    if f.len() != 15 || f[0].is_empty() || !is_window_id(f[5]) || !is_pane_id(f[9]) {
+    let f: Vec<&str> = s.trim_end_matches('\r').splitn(16, SEP).collect();
+    if f.len() != 16 || f[0].is_empty() || !is_window_id(f[5]) || !is_pane_id(f[9]) {
         return None;
     }
     Some(RosterRow {
@@ -602,7 +604,8 @@ pub fn parse_roster_line(line: &[u8]) -> Option<RosterRow> {
         command: f[11].to_string(),
         cwd: f[12].to_string(),
         aid: f[13].to_string(),
-        title: f[14].to_string(),
+        alternate: f[14] == "1",
+        title: f[15].to_string(),
     })
 }
 
@@ -662,6 +665,7 @@ pub fn build_roster(lines: &[Vec<u8>]) -> Vec<AgentInfo> {
                 working: false,
                 turn_end: None,
                 bell: rows.iter().any(|r| r.bell),
+                fullscreen: shown.alternate,
                 pane_id: shown.pane.clone(),
                 command: shown.command.clone(),
                 cwd: shown.cwd.clone(),
@@ -1104,14 +1108,14 @@ mod tests {
         let w = |s: &str| s.replace('|', "\u{1f}").into_bytes();
         let lines = vec![
             // group "api": two sessions sharing one window; api-13 was used last
-            w("api-12|api|0|100|500|@3|1|900|0|%13|1|claude|/data/api||✳ plan"),
-            w("api-13|api|1|200|700|@3|1|900|0|%13|1|claude|/data/api||✳ plan"),
+            w("api-12|api|0|100|500|@3|1|900|0|%13|1|claude|/data/api||0|✳ plan"),
+            w("api-13|api|1|200|700|@3|1|900|0|%13|1|claude|/data/api||0|✳ plan"),
             // lone session, two windows, the second active and ringing; tagged
-            w("solo||0|50|60|@1|0|300|0|%1|1|bash|/home|abc-1|host"),
-            w("solo||0|50|60|@2|1|800|1|%2|0|vim|/tmp|abc-1|x"),
-            w("solo||0|50|60|@2|1|800|1|%4|1|codex|/work|abc-1|⠸ a|b"),
+            w("solo||0|50|60|@1|0|300|0|%1|1|bash|/home|abc-1|0|host"),
+            w("solo||0|50|60|@2|1|800|1|%2|0|vim|/tmp|abc-1|1|x"),
+            w("solo||0|50|60|@2|1|800|1|%4|1|codex|/work|abc-1|1|⠸ a|b"),
             // the link's own session and junk are dropped
-            w("_paneline||1|1|1|@9|1|1|0|%9|1|bash|/home||h"),
+            w("_paneline||1|1|1|@9|1|1|0|%9|1|bash|/home||0|h"),
             w("garbage"),
             w("x_y"),
         ];
@@ -1129,7 +1133,7 @@ mod tests {
             ("%13", "claude")
         );
         assert_eq!(le.title, "✳ plan");
-        assert!(le.aid.is_none() && !le.bell);
+        assert!(le.aid.is_none() && !le.bell && !le.fullscreen);
         let solo = &r[1];
         assert_eq!(solo.key, "solo");
         assert_eq!((solo.windows, solo.activity, solo.bell), (2, 800, true));
@@ -1140,6 +1144,10 @@ mod tests {
         );
         assert_eq!(solo.title, "⠸ a\u{1f}b");
         assert_eq!(solo.aid.as_deref(), Some("abc-1"));
+        assert!(
+            solo.fullscreen,
+            "the shown pane (codex) is on the alternate screen"
+        );
         assert!(is_agent_id("0f3a-9") && !is_agent_id("x y") && !is_agent_id(""));
     }
 

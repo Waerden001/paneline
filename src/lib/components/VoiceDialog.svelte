@@ -101,8 +101,8 @@
 >
   <p class="hint">
     {t(
-      `点输入框旁的麦克风（或按 ${shortcut("D")}）开始说，再点一次结束；识别出的文字进入输入框，改好再按 Shift+Enter 发送。`,
-      `Click the microphone by the input (or press ${shortcut("D")}), speak, and click again; the words go into the input, to be edited and sent with Shift+Enter.`,
+      `点输入框旁的麦克风（或按 ${shortcut("D")}）开始说，再点一次结束；识别出的文字进入输入框，改好再按 Enter 发送。`,
+      `Click the microphone by the input (or press ${shortcut("D")}), speak, and click again; the words go into the input, to be edited and sent with Enter.`,
     )}
   </p>
 

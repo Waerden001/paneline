@@ -178,10 +178,13 @@ pub struct AgentInfo {
     /// Output kept coming over the last polls: the agent is busy.
     pub working: bool,
     /// `activity` at the moment it last went from working to quiet (a turn ended: it finished
-    /// or is asking something). On the first poll of a link: `activity`, if it is quiet.
+    /// or is asking something). When first seen quiet: `activity`, unless it is a full-screen
+    /// program, whose last output says nothing (those redraw themselves while idle).
     pub turn_end: Option<i64>,
     /// A window rang the bell and hasn't been looked at since.
     pub bell: bool,
+    /// The shown pane is on the alternate screen: a full-screen program (Codex, vim).
+    pub fullscreen: bool,
     /// Active pane of the active window, and what runs there.
     pub pane_id: String,
     pub command: String,

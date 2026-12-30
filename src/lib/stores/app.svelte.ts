@@ -153,6 +153,21 @@ export function activePane(c: Conn): PaneInfo | undefined {
 
 const nowSec = () => Math.floor(Date.now() / 1000);
 
+/** How long a friend counts as working after a message to it, unless the host link agrees. */
+const EXPECT_REPLY_MS = 6000;
+const REPLIED_AT_KEY = "paneline.repliedAt";
+function loadRepliedAt(): Record<string, number> {
+  try {
+    const v: unknown = JSON.parse(localStorage.getItem(REPLIED_AT_KEY) ?? "{}");
+    if (v && typeof v === "object" && !Array.isArray(v))
+      return Object.fromEntries(
+        Object.entries(v).filter(([, t]) => typeof t === "number"),
+      ) as Record<string, number>;
+  } catch {
+    // No storage, or not what we wrote: start empty.
+  }
+  return {};
+}
 const PREFER_INPUT_KEY = "paneline.preferInput";
 function loadPreferInput(): Record<string, boolean> {
   try {
@@ -232,6 +247,11 @@ class AppStore {
   appActive = $state(true);
   /** paneKey -> manual raw-mode choice; cleared on the next screen switch. */
   rawOverride = $state<Record<string, boolean>>({});
+  /** Friend id -> when it last finished a turn in front of us (Unix seconds, this clock). */
+  repliedAt = $state<Record<string, number>>(loadRepliedAt());
+  /** Friend ids a message was sent to in the last few seconds (see `expectReply`). */
+  expecting = $state<Record<string, boolean>>({});
+  private expectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** paneKey -> the pane was already on the alternate screen when it was (re)drawn. */
   altBase = $state<Record<string, boolean>>({});
   /** Friend ids whose full-screen program the user talks to through the input box. */
@@ -346,7 +366,7 @@ class AppStore {
     if (!a) return c?.status === "connected" ? "idle" : "offline";
     const inView = this.onScreen(f.id);
     if (this.needsYou[f.id] && !inView) return "unread";
-    if (a.working) return "working";
+    if (a.working || this.expecting[f.id]) return "working";
     if (inView) return "idle";
     const seen = this.seenOf(f);
     if ((a.turnEnd ?? 0) > seen || (a.bell && a.activity > seen))
@@ -379,8 +399,12 @@ class AppStore {
 
   /** Pinned first, then the most recent exchange (yours or the agent's) on top. */
   get friendsSorted(): Friend[] {
+    // The last interaction, on this computer's clock: you sent it something (`lastUsed`),
+    // or it finished a turn while the app was watching (`repliedAt`). What a host reports
+    // about the time before we looked doesn't count: it is on another clock, and for some
+    // programs it is only their own idle redraw.
     const rank = (f: Friend) =>
-      Math.max(f.lastUsed, this.agentOf(f)?.turnEnd ?? 0, f.addedAt);
+      Math.max(f.lastUsed, this.repliedAt[f.id] ?? 0, f.addedAt);
     return [...this.book.friends].sort(
       (a, b) =>
         Number(b.pinned) - Number(a.pinned) ||
@@ -705,11 +729,24 @@ class AppStore {
     const wasUnread = new Set(
       mine.filter((f) => this.statusOf(f) === "unread").map((f) => f.id),
     );
+    const wasWorking = new Set(
+      mine.filter((f) => this.agentOf(f)?.working).map((f) => f.id),
+    );
     this.rosters[e.hostId] = e;
     if (e.status !== "connected") {
       this.published.delete(e.hostId);
       return;
     }
+    // A friend that was working and now is not has just finished a turn: an interaction.
+    let replied = false;
+    for (const f of mine) {
+      const a = this.agentOf(f);
+      if (wasWorking.has(f.id) && a && !a.working && a.turnEnd !== null) {
+        this.repliedAt[f.id] = nowSec();
+        replied = true;
+      }
+    }
+    if (replied) this.saveRepliedAt();
     const first = !this.rosterSeen.has(e.hostId);
     this.rosterSeen.add(e.hostId);
     this.markWorking(e.hostId);
@@ -1551,7 +1588,8 @@ class AppStore {
    * You just wrote to this friend (or forwarded it something): it moves up the chat list.
    * Messages typed in quick succession are written once; `force` writes regardless.
    */
-  touchUsed(friendId: string, force = false): void {
+  touchUsed(friendId: string, force = false, expect = true): void {
+    if (expect) this.expectReply(friendId);
     const f = this.friend(friendId);
     const now = nowSec();
     if (!f || (!force && now - f.lastUsed < 5)) return;
@@ -1560,6 +1598,34 @@ class AppStore {
       .updateFriend(friendId, { lastUsed: now })
       .then((b) => (this.book = b))
       .catch(() => {});
+  }
+
+  private saveRepliedAt(): void {
+    const known = new Set(this.book.friends.map((f) => f.id));
+    for (const id of Object.keys(this.repliedAt))
+      if (!known.has(id)) delete this.repliedAt[id];
+    try {
+      localStorage.setItem(REPLIED_AT_KEY, JSON.stringify(this.repliedAt));
+    } catch {
+      // Kept for this run only.
+    }
+  }
+
+  /**
+   * A message has just gone to this friend: show it as working at once. The host link only
+   * says so after two polls with output (a single one is a blip, see roster.rs), which
+   * would leave a gap of a few seconds right after sending.
+   */
+  private expectReply(friendId: string): void {
+    this.expecting[friendId] = true;
+    clearTimeout(this.expectTimers.get(friendId));
+    this.expectTimers.set(
+      friendId,
+      setTimeout(() => {
+        this.expectTimers.delete(friendId);
+        delete this.expecting[friendId];
+      }, EXPECT_REPLY_MS),
+    );
   }
 
   // ---- composer draft and local history ----
@@ -1626,6 +1692,9 @@ class AppStore {
   private sendBusy = new Set<string>();
 
   private queueRaw(connId: string, paneId: string, data: string): void {
+    // Keys typed straight into the pane are an interaction too (they don't announce a reply).
+    const friendId = this.byId(connId)?.friendId;
+    if (friendId) this.touchUsed(friendId, false, false);
     const q = this.sendQueues.get(connId) ?? [];
     const last = q[q.length - 1];
     if (last?.kind === "raw" && last.paneId === paneId) last.data += data;

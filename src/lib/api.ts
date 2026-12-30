@@ -193,12 +193,15 @@ export interface AgentInfo {
   working: boolean;
   /**
    * `activity` at the moment it last went from working to quiet (a turn ended: it finished or
-   * is asking something). On a link's first poll: `activity`, if it is quiet. Unread = this is
-   * later than the friend's `lastSeen`.
+   * is asking something). When first seen quiet: `activity`, unless it is a full-screen
+   * program (those redraw themselves while idle, so their last output says nothing).
+   * Unread = this is later than the friend's `lastSeen`.
    */
   turnEnd: number | null;
   /** A window rang the bell and hasn't been looked at since. */
   bell: boolean;
+  /** The shown pane is on the alternate screen: a full-screen program (Codex, vim). */
+  fullscreen: boolean;
   /** Active pane of the active window, and what runs there. */
   paneId: string;
   /** e.g. "claude", "codex", "bash". */

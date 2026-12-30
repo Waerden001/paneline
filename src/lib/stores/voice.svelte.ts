@@ -1,5 +1,5 @@
 // Voice input for the input box: click the microphone, speak, click again; the words land in
-// the input, where they can be edited before Shift+Enter sends them. Voice never sends by itself.
+// the input, where they can be edited before Enter sends them. Voice never sends by itself.
 //
 // The webview records (getUserMedia + MediaRecorder); the recording is decoded and resampled to
 // a 16 kHz mono WAV here (see audio.ts) and the backend turns it into text, with whisper.cpp
