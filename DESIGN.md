@@ -136,7 +136,9 @@ HostKeyAlias, AddKeysToAgent, Compression, IPQoS`). Never allow `ProxyCommand`,
   tab, Test button showing ssh's own error text), active connection with status dot.
 - Main: tab bar of tmux windows (+ new window), pane switcher when a window has several panes
   (only the active pane is rendered in v1), xterm.js terminal (fit addon), reconnect banner.
-- Bottom: composer. Enter sends, Shift+Enter newline, local history (↑/↓ at the edges).
+- Bottom: composer. Shift+Enter sends, Enter is a new line (PaneLine: messages to agents are
+  often several lines; upstream Paneline has it the other way round), local history (↑/↓ at
+  the edges).
   Single-line short text is sent as keys + CR; long or multi-line text as bracketed paste
   when the pane has bracketed paste on (xterm `modes.bracketedPasteMode`), then CR.
   Raw-mode toggle (Ctrl+`), auto-on while the pane is on the alternate screen; quick keys:
