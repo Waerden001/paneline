@@ -37,11 +37,7 @@ async fn main() {
                 let Some(e) = sink.0.lock().unwrap().clone() else {
                     continue;
                 };
-                let pct = if e.total > 0 {
-                    e.done * 100 / e.total
-                } else {
-                    0
-                };
+                let pct = (e.done * 100).checked_div(e.total).unwrap_or(0);
                 if e.state != "progress" {
                     println!(
                         "{}: {} of {} bytes {:?}",

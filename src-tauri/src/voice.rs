@@ -180,8 +180,10 @@ pub fn parse_wav(bytes: &[u8]) -> AppResult<Vec<f32>> {
                     .chunks_exact(frame)
                     .map(|f| {
                         let sum: i32 = f
-                            .chunks_exact(2)
-                            .map(|s| i16::from_le_bytes([s[0], s[1]]) as i32)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|s| i16::from_le_bytes(*s) as i32)
                             .sum();
                         sum as f32 / (channels as f32 * 32768.0)
                     })
