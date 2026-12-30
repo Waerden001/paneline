@@ -1,5 +1,7 @@
-# Checks on every push to claude-dev: formatting, types, lint, tests (macOS), and that the
-# app still compiles for Windows.
+# Checks on every push to claude-dev.
+# - Linux: formatting, types, the frontend build, and the backend's tests, including the
+#   end-to-end ones that drive a real tmux (each on its own throwaway server).
+# - macOS and Windows: the app compiles and passes clippy there.
 # (Only this branch: main and its pull requests belong to the other PaneLine variant.)
 name: "claude-dev: CI"
 
@@ -15,11 +17,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
-    name: macOS (format, types, lint, tests)
-    # macOS: the Tauri crate links against the system WebKit. An Intel machine: GitHub's
-    # arm64 macOS runners are short of capacity (queued jobs get cancelled after 15 minutes).
-    runs-on: macos-15-intel
+  linux:
+    name: Linux (format, types, backend tests)
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -38,18 +38,48 @@ jobs:
         run: npm run format:check
       - name: Types (svelte-check)
         run: npm run check
+      - name: Frontend build
+        run: npm run build
+      # Without the `app` feature the crate is the plain backend: no WebKit needed.
+      - name: Clippy (backend)
+        working-directory: src-tauri
+        run: cargo clippy --no-default-features --all-targets --locked -- -D warnings
+      - name: tmux
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - name: Tests (backend, with tmux)
+        working-directory: src-tauri
+        run: cargo test --no-default-features --locked
+
+  macos:
+    name: macOS (compiles, lint, unit tests)
+    # An Intel machine: GitHub's arm64 macOS runners are short of capacity (queued jobs get
+    # cancelled after 15 minutes).
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri -> target.noindex
+      - run: npm ci
       # The Rust build embeds the built frontend (frontendDist = ../build).
       - name: Frontend build
         run: npm run build
       - name: Clippy
         working-directory: src-tauri
         run: cargo clippy --all-targets --locked -- -D warnings
-      # The end-to-end tests drive a real tmux, each on its own throwaway server.
-      - name: tmux
-        run: brew install tmux
-      - name: Tests
+      # The end-to-end tests need tmux, which takes Homebrew a long time to provide on this
+      # machine type; they run on Linux above.
+      - name: Tests (without the tmux ones)
         working-directory: src-tauri
-        run: cargo test --locked
+        run: "cargo test --locked -- --skip e2e::"
 
   windows:
     name: Windows (compiles, lint)

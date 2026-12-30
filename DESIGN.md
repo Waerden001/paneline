@@ -171,7 +171,8 @@ macOS-only), and `list_hosts` (the local host exists on Unix only).
 `.github/workflows/claude-release.yml` runs on a tag `claude-v<version>`: it checks the tag
 against `tauri.conf.json`, creates a pre-release, then builds on GitHub's macOS and Windows
 machines in parallel and uploads `PaneLine-<version>-universal.dmg` / `.zip` and
-`PaneLine-<version>-windows-x64-setup.exe`. `claude-ci.yml` runs on pushes to `claude-dev`.
+`PaneLine-<version>-windows-x64-setup.exe`. `claude-ci.yml` runs on pushes to `claude-dev`: formatting, types and the backend tests
+(with tmux) on Linux; that the app compiles and passes clippy on macOS and Windows.
 The branch `main` and tags `v*` of this repository belong to another PaneLine variant with its
 own `release.yml`; a tag runs only the workflows of the commit it points to, so the two never
 trigger each other.
