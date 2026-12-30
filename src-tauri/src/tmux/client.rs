@@ -39,7 +39,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 const DETACH_GRACE: Duration = Duration::from_secs(2);
 /// An attach that lasted at least this long resets the reconnect backoff.
 const HEALTHY: Duration = Duration::from_secs(30);
-const SEND_KEYS_CHUNK: usize = 1024;
+
 const HISTORY_LINES: u32 = 2000;
 const CLOSED: &str = "connection closed";
 
@@ -175,6 +175,7 @@ struct SessState {
 }
 
 pub(crate) struct Session {
+    reviews: Mutex<Vec<(String, String, std::time::Instant)>>,
     conn_id: String,
     sink: Arc<dyn EventSink>,
     jobs: mpsc::UnboundedSender<Job>,
@@ -183,6 +184,33 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    // A preview may be consumed once on this exact SSH/control-mode session. A
+    // successful claim invalidates other open review sheets for the same pane.
+    pub(super) fn offer(&self, screen: &str) -> String {
+        let token = uuid::Uuid::new_v4().to_string();
+        let mut list = lock(&self.reviews);
+        if list.len() >= 8 {
+            list.remove(0);
+        }
+        list.push((token.clone(), screen.into(), std::time::Instant::now()));
+        token
+    }
+    pub(super) fn claim(&self, token: &str, screen: &str) -> AppResult<()> {
+        let mut list = lock(&self.reviews);
+        if !list.iter().any(|(id, expected, issued)| {
+            id == token && expected == screen && issued.elapsed() < Duration::from_secs(300)
+        }) {
+            return Err(AppError::Invalid(
+                "预览已过期或已使用，请重新检查目标".into(),
+            ));
+        }
+        list.clear();
+        Ok(())
+    }
+    pub(super) fn invalidate_reviews(&self) {
+        lock(&self.reviews).clear();
+    }
+
     fn submit(&self, line: String, expect: usize, done: Completion) {
         if !is_command_line(&line) {
             done(Err("invalid command".into()));
@@ -388,7 +416,7 @@ struct Outcome {
     healthy: bool,
     /// tmux itself ended this client with a bare `%exit` (tmux 3.6a: the session was killed,
     /// its last window closed, or the client was detached from elsewhere). Reconnecting would
-    /// silently create a new session (`new-session -A`) or fight the detach, so the supervisor
+    /// fight the detach, so the supervisor
     /// stops instead. `%exit <reason>` (e.g. "too far behind") still reconnects.
     tmux_exit: bool,
     message: String,
@@ -409,7 +437,10 @@ async fn run_session(
     if *stop_rx.borrow_and_update() {
         return fail("stopped".into());
     }
-    let remote = protocol::attach_command(&conn.session);
+    let remote = match &conn.peer {
+        Some(peer) => super::friends::attach(peer),
+        None => protocol::attach_command(&conn.session),
+    };
     // -T: never a pty, even with `RequestTTY force` in the user's config (a pty would echo our
     // commands back and turn LF into CRLF, breaking the control-mode stream).
     let mut cmd = match crate::ssh::build_command(target, &["-T"], &remote) {
@@ -421,7 +452,10 @@ async fn run_session(
         .stderr(Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(e) => return fail(format!("failed to start ssh: {e}")),
+        Err(e) if cfg!(windows) && matches!(target, ConnTarget::Local) => {
+            return fail(format!("无法启动本机 WSL，请检查默认发行版。{e}"));
+        }
+        Err(e) => return fail(format!("连接程序启动失败。{e}")),
     };
     let (Some(stdin), Some(stdout), Some(mut stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
@@ -434,6 +468,7 @@ async fn run_session(
     let (kick_tx, kick_rx) = mpsc::unbounded_channel();
     let pending = Arc::new(Mutex::new(PendingQ::default()));
     let sess = Arc::new(Session {
+        reviews: Mutex::new(Vec::new()),
         conn_id: conn.id.clone(),
         sink: conn.sink.clone(),
         jobs: jobs_tx,
@@ -491,7 +526,7 @@ async fn run_session(
             None => {}
             Some(Item::Reply(r)) => {
                 if !initial_done {
-                    // The first block is the reply to `new-session` itself, not to one of ours.
+                    // The first block is the reply to `attach-session` itself, not to one of ours.
                     initial_done = true;
                     if r.ok {
                         attached = true;
@@ -578,6 +613,8 @@ async fn run_session(
 // ---------- connection (survives reconnects) ----------
 
 pub(crate) struct Conn {
+    pub(super) peer: Option<super::friends::Peer>,
+    pub(super) input: tokio::sync::Mutex<()>,
     pub(crate) id: String,
     pub(crate) session: String,
     sink: Arc<dyn EventSink>,
@@ -592,6 +629,8 @@ impl Conn {
         Self {
             id,
             session,
+            peer: None,
+            input: tokio::sync::Mutex::new(()),
             sink,
             live: Mutex::new(None),
             size: Mutex::new(None),
@@ -617,16 +656,6 @@ impl Conn {
         lock(&self.live)
             .clone()
             .ok_or_else(|| AppError::NotConnected(format!("{} (not attached)", self.id)))
-    }
-
-    pub(crate) async fn exec_lines(&self, lines: Vec<String>) -> AppResult<()> {
-        self.live()?.exec_all(lines).await
-    }
-
-    pub(crate) async fn send_bytes(&self, pane: &str, data: &[u8]) -> AppResult<()> {
-        let s = self.live()?;
-        s.exec_all(protocol::send_keys_commands(pane, data, SEND_KEYS_CHUNK))
-            .await
     }
 
     /// Remembers the size (re-sent on every attach); applies it now if attached.
@@ -675,7 +704,10 @@ pub(crate) async fn supervise(conn: Arc<Conn>, target: ConnTarget, conns: ConnMa
         if out.healthy {
             attempt = 0; // a brief attach (flapping link) keeps backing off
         }
-        if !ever_attached {
+        if !ever_attached
+            || out.message.contains(super::friends::STALE)
+            || out.message.contains("断开即销毁")
+        {
             break (ConnStatus::Error, Some(out.message));
         }
         if out.tmux_exit {

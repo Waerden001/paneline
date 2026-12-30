@@ -5,7 +5,10 @@
   import { app, errText } from "$lib/stores/app.svelte";
   import TestResultView from "./TestResultView.svelte";
 
-  let { open = $bindable(false) }: { open?: boolean } = $props();
+  let {
+    open = $bindable(false),
+    onsaved,
+  }: { open?: boolean; onsaved?: (id: string) => void } = $props();
 
   let dialog = $state<HTMLDialogElement | null>(null);
   let hostInput = $state<HTMLInputElement | null>(null);
@@ -103,6 +106,7 @@
     parseError = null;
     try {
       const t = await api.parseSshCommand(cmdline);
+      if (t.kind === "local") return;
       if (t.kind === "alias") {
         host = t.alias;
         user = port = identityFile = proxyJump = "";
@@ -157,7 +161,7 @@
         target: target(),
       });
       await app.refreshHosts();
-      app.view = { kind: "host", hostId: s.id };
+      onsaved?.(s.id);
       open = false;
     } catch (err) {
       saveError = errText(err);
@@ -176,7 +180,7 @@
 >
   <div class="panel">
     <header>
-      <h2>New connection</h2>
+      <h2>配置 SSH 连接</h2>
       <div class="tabs" role="tablist" aria-label="Input method">
         <button
           type="button"
@@ -185,7 +189,7 @@
           class:on={tab === "form"}
           onclick={() => showTab("form")}
         >
-          Form
+          填写信息
         </button>
         <button
           type="button"
@@ -194,7 +198,7 @@
           class:on={tab === "paste"}
           onclick={() => showTab("paste")}
         >
-          Paste command
+          粘贴命令
         </button>
       </div>
     </header>
@@ -202,7 +206,7 @@
     {#if tab === "paste"}
       <div class="body">
         <label class="field">
-          <span>ssh command</span>
+          <span>SSH 命令</span>
           <textarea
             class="input mono"
             bind:this={cmdInput}
@@ -219,15 +223,14 @@
             }}></textarea>
         </label>
         <p class="hint">
-          Understands <code>-p -i -l -J</code> and allow-listed <code>-o</code> options.
-          Remote commands aren’t allowed.
+          支持 <code>-p -i -l -J</code> 和部分 <code>-o</code> 选项。 只导入连接参数。
         </p>
         {#if parseError}
           <pre class="parse-error">{parseError}</pre>
         {/if}
         <div class="row end">
           <button type="button" class="btn" onclick={() => (open = false)}>
-            Cancel
+            取消
           </button>
           <button
             type="button"
@@ -235,7 +238,7 @@
             onclick={parse}
             disabled={parsing || !cmdline.trim()}
           >
-            {parsing ? "Parsing…" : "Fill form"}
+            {parsing ? "解析中…" : "填入表单"}
           </button>
         </div>
       </div>
@@ -243,16 +246,16 @@
       <form class="body" onsubmit={save}>
         <div class="grid">
           <label class="field span2">
-            <span>Name</span>
+            <span>显示名称</span>
             <input
               class="input"
               bind:value={name}
-              placeholder={host || "My server"}
+              placeholder={host || "我的机器"}
               autocomplete="off"
             />
           </label>
           <label class="field">
-            <span>Host</span>
+            <span>主机</span>
             <input
               class="input mono"
               bind:this={hostInput}
@@ -264,17 +267,17 @@
             />
           </label>
           <label class="field">
-            <span>User</span>
+            <span>用户</span>
             <input
               class="input mono"
               bind:value={user}
-              placeholder="default"
+              placeholder="默认"
               spellcheck="false"
               autocomplete="off"
             />
           </label>
           <label class="field">
-            <span>Port</span>
+            <span>端口</span>
             <input
               class="input mono"
               bind:value={port}
@@ -285,17 +288,17 @@
             />
           </label>
           <label class="field">
-            <span>Jump host</span>
+            <span>跳板机</span>
             <input
               class="input mono"
               bind:value={proxyJump}
-              placeholder="none"
+              placeholder="无"
               spellcheck="false"
               autocomplete="off"
             />
           </label>
           <label class="field span2">
-            <span>Identity file</span>
+            <span>私钥文件路径</span>
             <input
               class="input mono"
               bind:value={identityFile}
@@ -306,6 +309,7 @@
           </label>
         </div>
 
+        <p class="hint">使用系统 SSH，需提前信任主机密钥。只保存密钥路径。</p>
         {#if options.length}
           <div class="options">
             {#each options as [k, v], i (k + i)}
@@ -313,7 +317,7 @@
                 -o {k}={v}
                 <button
                   type="button"
-                  aria-label="Remove option"
+                  aria-label="移除选项"
                   onclick={() => options.splice(i, 1)}
                 >
                   ✕
@@ -324,11 +328,11 @@
         {/if}
 
         {#if !portValid}<p class="field-error">
-            Port must be a number between 1 and 65535.
+            端口必须在 1 到 65535 之间。
           </p>{/if}
 
         {#if testing}
-          <p class="hint">Running an ssh round trip…</p>
+          <p class="hint">正在测试 SSH…</p>
         {:else if test}
           <TestResultView result={test} target={target()} />
         {/if}
@@ -341,14 +345,14 @@
             onclick={runTest}
             disabled={!valid || testing}
           >
-            {testing ? "Testing…" : "Test"}
+            {testing ? "测试中…" : "测试"}
           </button>
           <div class="spacer"></div>
           <button type="button" class="btn" onclick={() => (open = false)}>
-            Cancel
+            取消
           </button>
           <button type="submit" class="btn primary" disabled={!valid || saving}>
-            Save
+            保存
           </button>
         </div>
       </form>

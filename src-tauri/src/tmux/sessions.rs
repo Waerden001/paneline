@@ -8,10 +8,13 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-async fn run(target: &ConnTarget, body: &str) -> AppResult<std::process::Output> {
+pub(super) async fn run(target: &ConnTarget, body: &str) -> AppResult<std::process::Output> {
     let mut cmd = ssh::build_command(target, &["-T"], &protocol::remote_tmux(body))?;
     cmd.stdin(std::process::Stdio::null());
     match tokio::time::timeout(TIMEOUT, cmd.output()).await {
+        Ok(Err(e)) if cfg!(windows) && matches!(target, ConnTarget::Local) => Err(AppError::Tmux(
+            format!("请检查 WSL 和默认 Linux 发行版是否已安装。{e}"),
+        )),
         Ok(r) => Ok(r?),
         Err(_) => Err(AppError::Ssh(format!(
             "timed out after {} s",
@@ -20,7 +23,7 @@ async fn run(target: &ConnTarget, body: &str) -> AppResult<std::process::Output>
     }
 }
 
-fn stderr_text(out: &std::process::Output) -> String {
+pub(super) fn stderr_text(out: &std::process::Output) -> String {
     let e = String::from_utf8_lossy(&out.stderr).trim().to_string();
     if e.is_empty() {
         format!("exited with {}", out.status)

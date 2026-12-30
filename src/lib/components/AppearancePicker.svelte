@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { primaryKey } from "$lib/platform";
   // Sidebar-footer button + popover for the terminal colour presets. A click applies the preset
   // to every terminal at once and saves it; Escape or a click elsewhere closes the popover.
   import { tick } from "svelte";
@@ -205,7 +206,7 @@
               type="button"
               class="btn step"
               aria-label="Smaller"
-              title="Smaller (⌘−)"
+              title={"缩小 (" + primaryKey + "−)"}
               disabled={size <= FONT_SIZE_MIN}
               onclick={() => app.bumpFontSize(-1)}
             >
@@ -216,7 +217,7 @@
               type="button"
               class="btn step"
               aria-label="Larger"
-              title="Larger (⌘+)"
+              title={"放大 (" + primaryKey + "+)"}
               disabled={size >= FONT_SIZE_MAX}
               onclick={() => app.bumpFontSize(1)}
             >
@@ -226,7 +227,7 @@
         </div>
       </div>
       <p class="hint">
-        Only fonts installed on this Mac are listed. ⌘0 resets the size.
+        仅显示当前设备的可用字体。按 {primaryKey}0 恢复默认字号。
       </p>
     </div>
   {/if}

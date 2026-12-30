@@ -136,3 +136,146 @@ textarea::placeholder {
 .input[aria-invalid="true"] {
   border-color: var(--red);
 }
+
+:root {
+  --accent: #098260;
+  --accent-strong: #066a4e;
+  --accent-soft: #12826316;
+  --focus-ring: #1282635c;
+  --sidebar-bg: #f5f6f7;
+  --selected-bg: #dfe8e5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --text-1: #e8e9eb;
+    --text-2: #b0b4ba;
+    --text-3: #92969f;
+    --surface: #17181a;
+    --surface-2: #1e2023;
+    --sidebar-bg: #212225;
+    --grey-100: #282a2c;
+    --grey-150: #303236;
+    --grey-200: #424448;
+    --grey-400: #868991;
+    --border: #343638;
+    --border-strong: #44464a;
+    --selected-bg: #34413e;
+    --red: #ff7774;
+    --accent: #138662;
+    --accent-strong: #17a678;
+    --accent-soft: #12826336;
+  }
+}
+.quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  border: none;
+  border-radius: 6px;
+  color: var(--text-2);
+  padding: 6px 8px;
+  font: inherit;
+  white-space: nowrap;
+}
+.quiet:enabled:hover {
+  background: var(--grey-150);
+  color: var(--text-1);
+}
+button:disabled {
+  opacity: 0.52;
+}
+dialog.sheet {
+  background: var(--surface);
+  color: var(--text-1);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  box-shadow: 0 18px 64px #0003;
+  width: min(540px, 92vw);
+  max-height: 90vh;
+  overflow: auto;
+}
+dialog.sheet::backdrop {
+  background: #10171b55;
+  backdrop-filter: blur(3px);
+}
+.sheet h2 {
+  font-size: 16px;
+  font-weight: 600;
+  margin: 0;
+}
+.sheet h3 {
+  font-size: 13px;
+  font-weight: 550;
+  margin: 0;
+}
+.sheet .edge,
+.sheet .line {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.sheet .edge {
+  padding: 14px 20px;
+  justify-content: space-between;
+  position: sticky;
+  z-index: 1;
+  background: var(--surface);
+}
+.sheet header.edge {
+  top: 0;
+  border-bottom: 1px solid var(--border);
+}
+.sheet footer.edge {
+  bottom: 0;
+  border-top: 1px solid var(--border);
+}
+.sheet .stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+}
+.sheet .grow {
+  flex: 1;
+  min-width: 0;
+}
+.sheet .field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: var(--text-2);
+}
+.sheet .input {
+  min-width: 0;
+  color: var(--text-1);
+  font-family: var(--font);
+}
+.sheet .hint {
+  font-size: 12px;
+  color: var(--text-2);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.sheet .danger,
+.danger {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+.sheet input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.sheet .check {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.sheet select {
+  max-width: 100%;
+}
+.sheet .line + .line {
+  margin-top: 1px;
+}

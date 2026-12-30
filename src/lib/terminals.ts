@@ -5,6 +5,7 @@
 //
 // Deliberately framework-free: the hot path (output events -> term.write) never touches Svelte
 // reactivity. The UI learns about alternate-screen switches through `hooks.onAltChange`.
+import { primaryModifier } from "./platform";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import type { RestoreEvent } from "./api";
@@ -264,7 +265,8 @@ class TerminalRegistry {
       // composer. Focus moves during keydown, so the character (or a paste) lands there.
       if (["Meta", "Shift", "Control", "Alt", "CapsLock"].includes(ev.key))
         return false;
-      if (ev.metaKey && (ev.key === "c" || ev.key === "a")) return true;
+      if (primaryModifier(ev) && (ev.key === "c" || ev.key === "a"))
+        return true;
       this.hooks.redirectToComposer();
       return false;
     });

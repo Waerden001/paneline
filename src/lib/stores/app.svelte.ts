@@ -1,6 +1,21 @@
 // Application state: hosts, open connections (several at once, one shown), per-pane mode
 // (composer vs raw) and the glue between backend events, the terminal registry and the UI.
-import { untrack } from "svelte";
+import { untrack, tick } from "svelte";
+import {
+  checkBook,
+  emptyBook,
+  order,
+  newLetter,
+  ready,
+  fixed,
+  dispatch,
+  resetRecipient,
+  normalizeText,
+  textProblem,
+  type Contact,
+  type Book,
+  type Letter,
+} from "../contacts";
 import type {
   ConnStatus,
   ConnTarget,
@@ -9,13 +24,12 @@ import type {
   PaneInfo,
   Settings,
   StateEvent,
-  TmuxAction,
   WindowInfo,
 } from "$lib/api";
-import { api, events, initBackend, mockScenario } from "$lib/backend";
+import { api, events, initBackend } from "$lib/backend";
 import { terminals } from "$lib/terminals";
-import { DEFAULT_THEME_ID, presetById, type TerminalPreset } from "$lib/themes";
-import { AlertScanner, type Alert } from "$lib/alerts";
+import { presetById, type TerminalPreset } from "$lib/themes";
+import { AlertScanner } from "$lib/alerts";
 import {
   DEFAULT_FONT_ID,
   FONT_SIZE_DEFAULT,
@@ -27,6 +41,7 @@ import {
 } from "$lib/fonts";
 
 export interface Conn {
+  friend: Contact;
   /** Local id, stable for the lifetime of the entry (survives user-triggered reconnects). */
   uid: number;
   /** HostEntry.id this connection was opened from. */
@@ -48,14 +63,8 @@ export interface Conn {
   draft: string;
 }
 
-export type View =
-  | { kind: "none" }
-  | { kind: "host"; hostId: string }
-  | { kind: "conn"; uid: number };
+export type View = { kind: "none" } | { kind: "conn"; uid: number };
 
-export const SESSION_RE = /^[A-Za-z0-9_.-]+$/;
-/** Session name used when the user doesn't pick one (same default as the backend). */
-export const DEFAULT_SESSION = "paneline";
 const HISTORY_MAX = 200;
 const RESIZE_DEBOUNCE_MS = 100;
 
@@ -68,20 +77,18 @@ export function errText(e: unknown): string {
 export const paneKey = (connId: string, paneId: string) =>
   `${connId}/${paneId}`;
 
-export function sameTarget(a: ConnTarget, b: ConnTarget): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 /** The connection is attached or trying to be (not ended). */
 export const isLive = (c: Conn) =>
   c.status !== "disconnected" && c.status !== "error";
 
 export function activeWindow(c: Conn): WindowInfo | undefined {
-  return c.windows.find((w) => w.active) ?? c.windows[0];
+  return c.windows.find((w) =>
+    w.panes.some((p) => p.id === c.friend.peer.paneId),
+  );
 }
 export function activePane(c: Conn): PaneInfo | undefined {
   const w = activeWindow(c);
-  return w?.panes.find((p) => p.active) ?? w?.panes[0];
+  return w?.panes.find((p) => p.id === c.friend.peer.paneId);
 }
 
 type SendItem =
@@ -94,6 +101,220 @@ type SendItem =
     };
 
 class AppStore {
+  book = $state<Book>(emptyBook());
+  bookError = $state("");
+  saveError = $state("");
+  letters = $state<Letter[]>([]);
+  reviewOpen = $state(false);
+  private writes = Promise.resolve();
+  private lastOpened = new Map<string, number>();
+  private storedDrafts = $state<Record<string, string>>({});
+  get selected() {
+    return this.friend(this.book.selected);
+  }
+  friend(id: string | null) {
+    return this.book.friends.find((f) => f.id === id);
+  }
+  host(id: string) {
+    return this.hosts.find((h) => h.id === id);
+  }
+  connection(id: string) {
+    return this.conns.find((c) => c.friend?.id === id);
+  }
+  draft(id: string) {
+    return this.connection(id)?.draft ?? this.storedDrafts[id] ?? "";
+  }
+  saveBook() {
+    if (this.bookError) return;
+    checkBook(this.book);
+    const copy = $state.snapshot(this.book);
+    this.writes = this.writes.then(async () => {
+      try {
+        await api.saveContacts(copy);
+        this.saveError = "";
+      } catch (e) {
+        this.saveError = "通讯录保存失败 · " + errText(e);
+      }
+    });
+  }
+  async removeFriend(id: string) {
+    const conn = this.connection(id);
+    this.book.friends = this.book.friends.filter((f) => f.id !== id);
+    this.letters = this.letters.filter((l) => l.from !== id);
+    for (const l of this.letters) if (l.to === id) resetRecipient(l, "");
+    delete this.storedDrafts[id];
+    this.lastOpened.delete(id);
+    if (this.book.selected === id) {
+      this.book.selected = null;
+      this.view = { kind: "none" };
+    }
+    this.saveBook();
+    if (conn) await this.close(conn.uid);
+    if (!this.selected) {
+      const first = [...this.book.friends].sort(order)[0];
+      if (first) await this.select(first);
+    }
+  }
+  async detach(f: Contact) {
+    const c = this.connection(f.id);
+    if (!c) return;
+    this.storedDrafts[f.id] = c.draft;
+    if (this.shown === c) this.view = { kind: "none" };
+    for (const l of this.letters) if (l.to === f.id) resetRecipient(l, l.to);
+    await this.close(c.uid);
+  }
+  async ensure(f: Contact): Promise<Conn> {
+    const host = this.host(f.hostId);
+    if (!host) throw new Error("找不到机器配置，请重新绑定");
+    this.lastOpened.set(f.id, Date.now());
+    let c = this.connection(f.id);
+    if (!c) {
+      this.conns.push({
+        friend: f,
+        uid: this.nextUid++,
+        hostId: host.id,
+        id: null,
+        label: f.name,
+        target: host.target,
+        session: f.peer.session,
+        status: "connecting",
+        message: null,
+        sessionName: f.peer.session,
+        windows: [],
+        history: [],
+        histIdx: null,
+        histDraft: "",
+        draft: this.storedDrafts[f.id] ?? "",
+      });
+      c = this.connection(f.id)!;
+      delete this.storedDrafts[f.id];
+      void this.startConnect(c.uid);
+    } else if (!isLive(c)) {
+      void this.reconnect(c.uid);
+    }
+    this.trimConnections(f.id);
+    return c;
+  }
+  private trimConnections(except: string) {
+    // Only idle, unpinned connections are reclaimable. Do not interrupt pending deliveries.
+    const idle = this.conns.filter(
+      (c) =>
+        c.friend &&
+        !c.friend.pin &&
+        c.friend.id !== except &&
+        c.friend.id !== this.book.selected &&
+        this.connAttention(c) !== "bell" &&
+        !this.sendBusy.has(c.id ?? "") &&
+        !this.letters.some(
+          (l) =>
+            l.to === c.friend?.id &&
+            ["checking", "sending", "ready"].includes(l.status),
+        ),
+    );
+    idle.sort(
+      (a, b) =>
+        (this.lastOpened.get(a.friend!.id) ?? 0) -
+        (this.lastOpened.get(b.friend!.id) ?? 0),
+    );
+    while (this.conns.length > 12 && idle.length)
+      void this.detach(idle.shift()!.friend!);
+  }
+  async select(f: Contact) {
+    this.book.selected = f.id;
+    this.saveBook();
+    try {
+      const c = await this.ensure(f);
+      if (this.book.selected !== f.id) return;
+      this.rawOverride = {};
+      this.view = { kind: "conn", uid: c.uid };
+      await tick();
+      if (!document.querySelector("dialog[open]")) this.focusComposer();
+    } catch (e) {
+      if (this.book.selected === f.id) this.view = { kind: "none" };
+      this.flash(errText(e));
+    }
+  }
+  selection(c: Conn) {
+    const p = activePane(c);
+    return c.id && p
+      ? (terminals.get(c.id, p.id)?.term.getSelection() ?? "")
+      : "";
+  }
+  startReview(c: Conn) {
+    if (!c.friend) return;
+    const text = this.selection(c);
+    const existing = this.letters.some(
+      (l) => l.from === c.friend?.id && l.status !== "sent",
+    );
+    if (!existing || text.trim())
+      this.letters.push(
+        newLetter(
+          c.friend.id,
+          text || c.draft,
+          text ? "终端选文" : c.draft ? "输入框副本" : "新文稿",
+        ),
+      );
+    if (text && c.id)
+      terminals.get(c.id, c.friend.peer.paneId)?.term.clearSelection();
+    this.reviewOpen = true;
+  }
+  async inspectLetter(l: Letter, to: string) {
+    if (fixed(l)) return;
+    resetRecipient(l, to);
+    const f = this.friend(to);
+    if (!f || f.id === l.from) return;
+    const revision = l.revision;
+    l.status = "checking";
+    l.identity = f.peer.identity;
+    try {
+      const c = await this.ensure(f);
+      const until = Date.now() + 20000;
+      while (
+        (!c.id || c.status !== "connected" || !activePane(c)) &&
+        isLive(c) &&
+        Date.now() < until
+      ) {
+        if (revision !== l.revision) return;
+        await new Promise((r) => setTimeout(r, 80));
+      }
+      if (revision !== l.revision) return;
+      if (c.status !== "connected" || !c.id || !activePane(c))
+        throw new Error(c.message || "目标未连接或窗格已变化");
+      l.connection = c.id;
+      const preview = await api.previewForward(c.id);
+      if (revision !== l.revision) return;
+      l.preview = preview;
+      l.reason = preview.problem ?? "";
+      l.status = l.reason ? "blocked" : "ready";
+    } catch (e) {
+      if (revision === l.revision) {
+        l.status = "blocked";
+        l.reason = errText(e);
+      }
+    }
+  }
+  async sendLetters(batch: Letter[]) {
+    await dispatch(batch.filter(ready), async (l) => {
+      const c = this.connection(l.to);
+      if (
+        !c ||
+        c.status !== "connected" ||
+        c.id !== l.connection ||
+        !c.friend ||
+        c.friend.peer.identity !== l.identity ||
+        !activePane(c)
+      )
+        throw new Error("好友绑定或连接已变化，请重新检查");
+      const id = c.id!,
+        preview = l.preview!;
+      await this.queueJob(id, () =>
+        api.forward(id, l.text, preview.token, preview.screen),
+      );
+      c.friend.recent = Date.now();
+      this.saveBook();
+    });
+  }
+
   hosts = $state<HostEntry[]>([]);
   hostsError = $state<string | null>(null);
   hostsLoaded = $state(false);
@@ -105,8 +326,6 @@ class AppStore {
     terminalFont: null,
     terminalFontSize: null,
   });
-  /** Sidebar "Hidden" group expanded (remembered for the session only). */
-  hiddenOpen = $state(false);
   conns = $state<Conn[]>([]);
   view = $state<View>({ kind: "none" });
   /** Transient notice for failed actions, shown in the main area. */
@@ -148,6 +367,39 @@ class AppStore {
     terminalFontSize: null,
   };
   private saving = new Set<keyof Settings>();
+  private pendingChecks = new Map<string, ReturnType<typeof setTimeout>>();
+  private checkAfterOutput(connId: string, paneId: string) {
+    const c = this.byId(connId);
+    if (!c || c.friend.peer.paneId !== paneId) return;
+    clearTimeout(this.pendingChecks.get(connId));
+    this.pendingChecks.set(
+      connId,
+      setTimeout(async () => {
+        this.pendingChecks.delete(connId);
+        const hidden = () =>
+          this.shown !== c || !this.appActive || this.reviewOpen;
+        const w = activeWindow(c);
+        if (!w || !hidden() || c.status !== "connected" || c.id !== connId)
+          return;
+        const k = paneKey(connId, paneId);
+        const since = this.lastNotified.get(k) ?? 0;
+        if (this.connAttention(c) === "bell" || Date.now() - since < 5000)
+          return;
+        const pending = await api.needsReview(connId).catch(() => false);
+        if (
+          !pending ||
+          !hidden() ||
+          this.byId(connId) !== c ||
+          c.status !== "connected"
+        )
+          return;
+        this.attention[c.uid + ":" + w.id] = "bell";
+        c.friend.recent = Date.now();
+        this.saveBook();
+        if (!c.friend.muted) this.notifyAlert(c, k);
+      }, 1400),
+    );
+  }
   private scanners = new Map<string, AlertScanner>();
   private lastNotified = new Map<string, number>();
 
@@ -160,7 +412,13 @@ class AppStore {
 
   /** Colour preset of the terminal area (unknown ids fall back to the default). */
   get termPreset(): TerminalPreset {
-    return presetById(this.settings.terminalTheme);
+    return presetById(
+      this.settings.terminalTheme ??
+        (typeof window !== "undefined" &&
+        window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "one-dark"
+          : null),
+    );
   }
 
   /** Terminal font (unknown ids fall back to the system monospace). */
@@ -201,36 +459,36 @@ class AppStore {
     const alerts = sc.feed(bytes);
     const c = this.conns.find((x) => x.id === connId);
     const w = c?.windows.find((x) => x.panes.some((p) => p.id === paneId));
-    if (!c || !w) return;
+    if (!c || !w || c.friend.peer.paneId !== paneId) return;
+    this.checkAfterOutput(connId, paneId);
     const onScreen =
-      this.view.kind === "conn" && this.view.uid === c.uid && w.active;
+      this.view.kind === "conn" &&
+      this.view.uid === c.uid &&
+      activePane(c)?.id === paneId &&
+      this.appActive &&
+      !document.querySelector("dialog[open]");
     const k = `${c.uid}:${w.id}`;
     if (alerts.length > 0) {
       if (onScreen && this.appActive) return;
       if (this.attention[k] !== "bell") this.attention[k] = "bell";
-      if (!this.isMuted(c.hostId))
-        this.notifyAlert(c, w.name, pk, alerts[alerts.length - 1]);
+      if (Date.now() - c.friend.recent > 4000) {
+        c.friend.recent = Date.now();
+        this.saveBook();
+      }
+      if (!c.friend.muted) this.notifyAlert(c, pk);
     } else if (!onScreen && !this.attention[k]) {
       this.attention[k] = "output";
     }
   }
 
   /** One notification per pane per few seconds (a burst of bells is one event). */
-  private notifyAlert(c: Conn, windowName: string, pk: string, a: Alert): void {
+  private notifyAlert(c: Conn, pk: string): void {
     const now = Date.now();
     if (now - (this.lastNotified.get(pk) ?? 0) < 4000) return;
     this.lastNotified.set(pk, now);
-    const where = `${c.label} · ${windowName}`;
-    const title = a.title ? `${a.title} — ${where}` : where;
-    const body = a.body ?? (a.title ? "" : "Needs your attention (bell)");
-    api.notify(title, body).catch(() => {});
-  }
-
-  get selectedHost(): HostEntry | undefined {
-    const v = this.view;
-    return v.kind === "host"
-      ? this.hosts.find((h) => h.id === v.hostId)
-      : undefined;
+    api
+      .notify(c.friend?.name ?? c.label, "有新的终端提醒，请查看")
+      .catch(() => {});
   }
 
   byId(connId: string): Conn | undefined {
@@ -239,7 +497,7 @@ class AppStore {
 
   isRaw(connId: string, paneId: string): boolean {
     const k = paneKey(connId, paneId);
-    return this.rawOverride[k] ?? this.alt[k] ?? false;
+    return this.rawOverride[k] ?? false;
   }
 
   /** Raw mode of the shown connection's active pane. */
@@ -276,7 +534,7 @@ class AppStore {
       // Viewing a window clears its mark (once the app is in front).
       $effect(() => {
         const v = this.view;
-        if (v.kind !== "conn" || !this.appActive) return;
+        if (v.kind !== "conn" || !this.appActive || this.reviewOpen) return;
         const c = this.conns.find((x) => x.uid === v.uid);
         const w = c && activeWindow(c);
         if (!c || !w) return;
@@ -287,7 +545,7 @@ class AppStore {
       $effect(() => {
         const live = new Set(
           this.conns
-            .filter((c) => !this.isMuted(c.hostId))
+            .filter((c) => !c.friend.muted)
             .flatMap((c) => c.windows.map((w) => `${c.uid}:${w.id}`)),
         );
         const n = Object.entries(this.attention).filter(
@@ -318,8 +576,7 @@ class AppStore {
         const c = this.shown;
         const p = c && activePane(c);
         if (c?.id === connId && p?.id === paneId) {
-          if (alternate) this.focusTerminal();
-          else this.focusComposer();
+          this.focusComposer();
         }
       },
       redirectToComposer: () => this.focusComposer(),
@@ -337,12 +594,29 @@ class AppStore {
     document.addEventListener("visibilitychange", syncActive);
     await Promise.all([
       events.onOutput((e) => terminals.output(e.connId, e.paneId, e.dataB64)),
-      events.onRestore((e) => terminals.restore(e)),
+      events.onRestore((e) => {
+        terminals.restore(e);
+        this.checkAfterOutput(e.connId, e.paneId);
+      }),
       events.onState((e) => this.onState(e)),
       events.onLayout((e) => this.onLayout(e)),
     ]);
     await Promise.all([this.refreshHosts(), this.loadSettings()]);
-    if (mockScenario) await mockScenario();
+
+    const saved = this.settings.contacts;
+    if (saved) {
+      try {
+        checkBook(saved);
+        this.book = saved;
+      } catch (e) {
+        this.bookError = errText(e);
+        return;
+      }
+      const first = this.selected ?? [...this.book.friends].sort(order)[0];
+      if (first) void this.select(first);
+      for (const f of this.book.friends.filter((f) => f.pin && f !== first))
+        void this.ensure(f).catch((e) => this.flash(errText(e)));
+    }
   }
 
   async refreshHosts(): Promise<void> {
@@ -362,7 +636,7 @@ class AppStore {
       this.saved = s;
       this.adopt(s);
     } catch (e) {
-      this.flash(`Couldn’t read Paneline’s settings: ${errText(e)}`);
+      this.bookError = errText(e);
     }
   }
 
@@ -415,8 +689,7 @@ class AppStore {
 
   /** Switch the terminal colour preset: applied at once (live), then saved. Default = `null`. */
   async setTerminalTheme(id: string): Promise<void> {
-    this.settings.terminalTheme =
-      presetById(id).id === DEFAULT_THEME_ID ? null : id;
+    this.settings.terminalTheme = presetById(id).id;
     await this.persist(
       ["terminalTheme"],
       () => api.setTerminalTheme(this.settings.terminalTheme),
@@ -482,27 +755,6 @@ class AppStore {
     }
   }
 
-  isMuted(id: string): boolean {
-    return this.settings.mutedHosts.includes(id);
-  }
-
-  /** Per-host notification mute (no macOS notifications, no Dock badge; tab dots stay). */
-  async setMuted(id: string, muted: boolean): Promise<void> {
-    if (this.isMuted(id) === muted) return;
-    const before = this.settings.mutedHosts;
-    this.settings.mutedHosts = muted
-      ? [...before, id]
-      : before.filter((x) => x !== id);
-    try {
-      this.adopt(await api.setHostMuted(id, muted));
-    } catch (e) {
-      this.settings.mutedHosts = before;
-      this.flash(
-        `Couldn’t ${muted ? "mute" : "unmute"} the host: ${errText(e)}`,
-      );
-    }
-  }
-
   /** Remember that ssh worked for this host (it then gets automatic session listings). Once per host. */
   markWorking(id: string): void {
     if (this.isWorking(id)) return;
@@ -518,59 +770,22 @@ class AppStore {
   async deleteHost(id: string): Promise<void> {
     try {
       await api.deleteConnection(id);
-      if (this.view.kind === "host" && this.view.hostId === id)
-        this.view = { kind: "none" };
+
       await this.refreshHosts();
     } catch (e) {
       this.flash(errText(e));
     }
   }
 
-  async connect(host: HostEntry, session: string): Promise<void> {
-    const c: Conn = {
-      uid: this.nextUid++,
-      hostId: host.id,
-      id: null,
-      label: host.name,
-      target: host.target,
-      session,
-      status: "connecting",
-      message: null,
-      sessionName: session,
-      windows: [],
-      history: [],
-      histIdx: null,
-      histDraft: "",
-      draft: "",
-    };
-    this.conns.push(c);
-    this.view = { kind: "conn", uid: c.uid };
-    await this.startConnect(c.uid);
-  }
-
-  /** The entry for `session` on `target`, preferring a live one. */
-  connFor(target: ConnTarget, session: string): Conn | undefined {
-    const matches = this.conns.filter(
-      (c) =>
-        sameTarget(c.target, target) &&
-        (c.sessionName === session || c.session === session),
-    );
-    return matches.find(isLive) ?? matches[0];
-  }
-
-  /** Show the connection to `session` on `host` if there is one (reconnecting it if it ended), else connect. */
-  async open(host: HostEntry, session: string): Promise<void> {
-    const c = this.connFor(host.target, session);
-    if (!c) return this.connect(host, session);
-    this.view = { kind: "conn", uid: c.uid };
-    if (!isLive(c)) await this.reconnect(c.uid);
-  }
-
   /** Reconnect an entry that ended (error / disconnected) as a fresh backend connection. */
   async reconnect(uid: number): Promise<void> {
     const c = this.conns.find((x) => x.uid === uid);
     if (!c) return;
-    if (c.id) terminals.disposeConn(c.id);
+    if (c.id) {
+      const old = c.id;
+      terminals.disposeConn(old);
+      if (isLive(c)) void api.disconnect(old).catch(() => {});
+    }
     c.id = null;
     c.windows = [];
     c.status = "connecting";
@@ -584,7 +799,7 @@ class AppStore {
     if (!c) return;
     this.inFlight++;
     try {
-      const id = await api.connect(c.target, c.session);
+      const id = await api.openFriend(c.target, c.friend.peer);
       const now = entry();
       if (!now) {
         // Closed while connecting.
@@ -628,6 +843,15 @@ class AppStore {
     }
     if (id) {
       terminals.disposeConn(id);
+      clearTimeout(this.pendingChecks.get(id));
+      this.pendingChecks.delete(id);
+      for (const key of this.scanners.keys())
+        if (key.startsWith(id + "/")) {
+          this.scanners.delete(key);
+          this.lastNotified.delete(key);
+        }
+      for (const key of Object.keys(this.attention))
+        if (key.startsWith(uid + ":")) delete this.attention[key];
       this.lastSize.delete(id);
       for (const k of Object.keys(this.alt))
         if (k.startsWith(id + "/")) delete this.alt[k];
@@ -649,6 +873,10 @@ class AppStore {
       if (this.inFlight > 0) this.pendingState.set(e.connId, e);
       return;
     }
+    if (e.status !== "connected") {
+      for (const l of this.letters)
+        if (l.connection === e.connId && !fixed(l)) resetRecipient(l, l.to);
+    }
     const was = c.status;
     c.status = e.status;
     c.message = e.message;
@@ -667,6 +895,14 @@ class AppStore {
       return;
     }
     c.sessionName = e.sessionName;
+    if (
+      c.friend &&
+      c.friend.peer.session !== e.sessionName &&
+      e.windows.some((w) => w.panes.some((p) => p.id === c.friend?.peer.paneId))
+    ) {
+      c.friend.peer.session = e.sessionName;
+      this.saveBook();
+    }
     c.windows = [...e.windows].sort((a, b) => a.index - b.index);
     const live = new Set<string>();
     for (const w of e.windows) for (const p of w.panes) live.add(p.id);
@@ -696,45 +932,18 @@ class AppStore {
     api.resize(connId, cols, rows).catch((e) => this.flash(errText(e)));
   }
 
-  async tmux(c: Conn, action: TmuxAction): Promise<void> {
-    if (!c.id) return;
-    // Optimistic selection so tab / pane switches feel instant; the next layout snapshot wins.
-    if (action.type === "selectWindow") {
-      for (const w of c.windows) w.active = w.id === action.windowId;
-    } else if (action.type === "selectPane") {
-      const w = activeWindow(c);
-      if (w) for (const p of w.panes) p.active = p.id === action.paneId;
-    }
-    try {
-      await api.tmuxAction(c.id, action);
-    } catch (e) {
-      this.flash(errText(e));
-    }
-  }
-
-  selectWindowAt(position: number): void {
-    const c = this.shown;
-    const w = c?.windows[position];
-    if (c && w) void this.tmux(c, { type: "selectWindow", windowId: w.id });
-  }
-
-  newWindow(): void {
-    const c = this.shown;
-    if (c?.status === "connected") void this.tmux(c, { type: "newWindow" });
-  }
-
   /** Send a composer line to the shown connection's active pane. */
   async send(raw: string): Promise<boolean> {
     const c = this.shown;
     const p = c && activePane(c);
     if (!c?.id || !p || c.status !== "connected") return false;
-    // Trailing newlines/spaces would land in the program's input (e.g. an extra line in
-    // Claude Code's prompt) before the Enter; Send means "this, then Enter".
-    const text = raw.replace(/\s+$/, "");
-    const short = !text.includes("\n") && text.length <= 200;
-    // Long or multi-line text goes as a paste: the backend uses tmux `paste-buffer -p`,
-    // which adds bracketed-paste markers only if the pane's program asked for them.
-    const bracketed = !short;
+    const text = normalizeText(raw);
+    const why = textProblem(text);
+    if (why) {
+      this.flash(why);
+      return false;
+    }
+    const bracketed = /[\n\t]/.test(text) || text.length > 200;
     try {
       const connId = c.id,
         paneId = p.id;
@@ -744,6 +953,10 @@ class AppStore {
     } catch (e) {
       this.flash(errText(e));
       return false;
+    }
+    if (c.friend) {
+      c.friend.recent = Date.now();
+      this.saveBook();
     }
     if (text.trim() && c.history[c.history.length - 1] !== text) {
       c.history.push(text);

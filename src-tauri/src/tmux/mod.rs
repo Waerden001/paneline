@@ -1,4 +1,4 @@
-//! tmux control-mode client. One long-lived `ssh <target> -- tmux -C new-session -A -s <name>`
+//! tmux control-mode client. One long-lived `ssh <target> -- tmux -C attach-session -E -t <id>`
 //! process per connection; all panes/windows of that session are multiplexed over it.
 //!
 //! OWNER: agent "tmux". Public signatures of `Manager` are the contract; keep them.
@@ -10,10 +10,13 @@
 //! guarantees the UI can rely on.
 use crate::error::{AppError, AppResult};
 use crate::types::{ConnTarget, TmuxAction};
+use friends::{Peer, Preview};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 mod client;
+pub mod friends;
+mod guard;
 pub mod protocol;
 pub mod sessions; // list / kill sessions over a one-off ssh call // control-mode line parser (%begin/%end/%error, %output, notifications)
 
@@ -68,7 +71,7 @@ impl Manager {
             .ok_or_else(|| AppError::NotConnected(conn_id.into()))
     }
 
-    /// Start (or attach to) tmux session `session` on `target`. Returns a new conn id.
+    /// Attach to an existing tmux session `session` on `target`. Returns a new conn id.
     /// Emits EV_STATE (connecting -> connected), EV_LAYOUT, EV_RESTORE for every pane,
     /// then EV_OUTPUT as output arrives. Reconnects automatically (with backoff) if the
     /// ssh process dies unexpectedly, until `disconnect`.
@@ -80,7 +83,29 @@ impl Manager {
         }
         crate::ssh::target_args(&target)?; // validate before returning an id
         let id = uuid::Uuid::new_v4().to_string();
-        let conn = Arc::new(client::Conn::new(id.clone(), session, self.sink.clone()));
+        self.start(id, target, session, None)
+    }
+
+    pub fn open_friend(&self, target: ConnTarget, peer: Peer) -> AppResult<String> {
+        friends::validate(&peer)?;
+        crate::ssh::target_args(&target)?;
+        self.start(
+            uuid::Uuid::new_v4().to_string(),
+            target,
+            peer.session.clone(),
+            Some(peer),
+        )
+    }
+    fn start(
+        &self,
+        id: String,
+        target: ConnTarget,
+        session: String,
+        peer: Option<Peer>,
+    ) -> AppResult<String> {
+        let mut conn = client::Conn::new(id.clone(), session, self.sink.clone());
+        conn.peer = peer;
+        let conn = Arc::new(conn);
         self.conns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -110,30 +135,111 @@ impl Manager {
     ) -> AppResult<()> {
         check_pane(pane_id)?;
         let conn = self.conn(conn_id)?;
+        let _writer = conn.input.lock().await;
+        let s = conn.live()?;
+        if let Some(peer) = &conn.peer {
+            guard::validate_text(text).map_err(|e| AppError::Invalid(e.into()))?;
+            friends::check_composer(&s, peer, pane_id, bracketed).await?;
+            s.invalidate_reviews();
+        }
+        Self::deliver(&s, pane_id, text, bracketed, submit, None).await
+    }
+
+    /// Return only a hint, not the contents of background terminals.
+    pub async fn needs_review(&self, conn_id: &str) -> AppResult<bool> {
+        let conn = self.conn(conn_id)?;
+        let peer = conn
+            .peer
+            .as_ref()
+            .ok_or_else(|| AppError::Invalid(friends::STALE.into()))?;
+        let live = conn.live()?;
+        let screen = friends::screen(&live, &peer.pane_id).await?;
+        Ok(guard::needs_review(&screen))
+    }
+
+    pub async fn preview(&self, conn_id: &str) -> AppResult<Preview> {
+        let conn = self.conn(conn_id)?;
+        let peer = conn
+            .peer
+            .as_ref()
+            .ok_or_else(|| AppError::Invalid(friends::STALE.into()))?;
+        let _writer = conn.input.lock().await;
+        let s = conn.live()?;
+        let mut preview = friends::preview(&s, peer).await?;
+        if preview.problem.is_none() {
+            preview.token = s.offer(&preview.screen)
+        }
+        Ok(preview)
+    }
+
+    // Explicit human confirmation is paired with a particular live target snapshot.
+    // Never retry an uncertain write, even if the connection recovered.
+    pub async fn forward(
+        &self,
+        conn_id: &str,
+        text: &str,
+        token: &str,
+        screen: &str,
+    ) -> AppResult<()> {
+        guard::validate_text(text).map_err(|e| AppError::Invalid(e.into()))?;
+        let conn = self.conn(conn_id)?;
+        let peer = conn
+            .peer
+            .as_ref()
+            .ok_or_else(|| AppError::Invalid(friends::STALE.into()))?;
+        let _writer = conn.input.lock().await;
+        let s = conn.live()?;
+        s.claim(token, screen)?;
+        friends::require_same_screen(&s, peer, screen).await?;
+        Self::deliver(&s, &peer.pane_id, text, true, true, Some((peer, screen))).await
+    }
+
+    async fn deliver(
+        s: &client::Session,
+        pane_id: &str,
+        text: &str,
+        bracketed: bool,
+        submit: bool,
+        forward: Option<(&Peer, &str)>,
+    ) -> AppResult<()> {
+        let uncertain = |e: AppError| AppError::Tmux(format!("结果未知，请核对目标终端。{e}"));
         if !text.is_empty() {
             if bracketed {
                 let buf = format!("paneline-{}", uuid::Uuid::new_v4().simple());
-                let r = conn
-                    .exec_lines(protocol::paste_commands(pane_id, text, &buf, PASTE_CHUNK))
-                    .await;
-                if r.is_err() {
-                    // paste-buffer -d deletes only on success; don't leave the text on the server.
-                    let _ = conn
-                        .exec_lines(vec![format!("delete-buffer -b {buf}")])
-                        .await;
+                let mut steps = protocol::paste_commands(pane_id, text, &buf, PASTE_CHUNK);
+                let paste = steps
+                    .pop()
+                    .ok_or_else(|| AppError::Invalid("空文稿".into()))?;
+                // Do not paste a partially populated buffer when any chunk failed.
+                let result = async {
+                    s.exec_all(steps).await?;
+                    if let Some((peer, screen)) = forward {
+                        friends::require_same_screen(s, peer, screen).await?;
+                    }
+                    s.exec(paste).await.map_err(uncertain)?;
+                    Ok::<(), AppError>(())
                 }
-                r?;
+                .await;
+                if result.is_err() {
+                    let _ = s.exec(format!("delete-buffer -b {buf}")).await;
+                }
+                result?;
             } else {
-                conn.send_bytes(pane_id, &protocol::input_bytes(text, false, false))
+                s.exec_all(protocol::send_keys_commands(pane_id, text.as_bytes(), 1024))
                     .await?;
             }
             if submit {
-                // The await above returns once tmux has written the text to the pane.
                 tokio::time::sleep(SUBMIT_GAP).await;
             }
         }
         if submit {
-            conn.send_bytes(pane_id, b"\r").await?;
+            if let Some((peer, _)) = forward {
+                friends::after_paste(s, peer).await.map_err(uncertain)?;
+            }
+            // Keep the same Session Arc: a reconnect cannot swallow the final Enter.
+            s.exec_all(protocol::send_keys_commands(pane_id, b"\r", 1024))
+                .await
+                .map_err(uncertain)?;
         }
         Ok(())
     }
@@ -142,7 +248,14 @@ impl Manager {
     pub async fn send_raw(&self, conn_id: &str, pane_id: &str, data: &str) -> AppResult<()> {
         check_pane(pane_id)?;
         let conn = self.conn(conn_id)?;
-        conn.send_bytes(pane_id, data.as_bytes()).await
+        let _writer = conn.input.lock().await;
+        let s = conn.live()?;
+        if let Some(peer) = &conn.peer {
+            friends::verify(&s, peer, pane_id, false).await?;
+            s.invalidate_reviews();
+        }
+        s.exec_all(protocol::send_keys_commands(pane_id, data.as_bytes(), 1024))
+            .await
     }
 
     /// Client size in cells (`refresh-client -C cols,rows`).

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>PaneLine</string>
+  <key>NSMicrophoneUsageDescription</key><string>仅在你选择听写时使用麦克风，将说话内容转换成可编辑的草稿。</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>在这台 Mac 上将语音识别为文字，不会自动发送。</string>
+</dict>
+</plist>

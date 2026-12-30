@@ -20,7 +20,7 @@ pub struct Reply {
     /// false for `%error`.
     pub ok: bool,
     /// Guard flags: 1 = a command this client wrote to stdin; 0 = anything else that ran for
-    /// this client (the initial `new-session`, and hook commands such as a user's
+    /// this client (the initial `attach-session`, and hook commands such as a user's
     /// `set-hook after-new-window ...`). Only flags=1 replies belong to our FIFO.
     pub flags: u32,
     /// Body lines without the trailing `\n`, raw bytes.
@@ -567,7 +567,9 @@ pub fn send_keys_commands(pane: &str, data: &[u8], chunk: usize) -> Vec<String> 
 /// new panes get UTF-8 too (a GUI app's ssh sends no LANG).
 /// `session` must already be validated with `is_valid_session` (no quotes or spaces).
 pub fn attach_command(session: &str) -> String {
-    remote_tmux(&format!("exec tmux -u -C new-session -A -s {session}"))
+    remote_tmux(&format!(
+        "exec tmux -u -C attach-session -E -t \"={session}\""
+    ))
 }
 
 /// `sh -c '<preamble>; <body>'` where the preamble puts ~/.local/bin first on PATH, fails
@@ -576,7 +578,7 @@ pub fn attach_command(session: &str) -> String {
 pub fn remote_tmux(body: &str) -> String {
     debug_assert!(!body.contains('\''));
     format!(
-        "sh -c 'PATH=\"$HOME/.local/bin:$PATH\"; \
+        "sh -c 'PATH=\"$HOME/.local/bin:$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin\"; \
 v=$(tmux -V 2>/dev/null) || {{ echo \"Paneline: tmux is not installed on this host.\" >&2; exit 97; }}; \
 case \"$v\" in \"tmux 0.\"*|\"tmux 1.\"*|\"tmux 2.\"*) \
 echo \"Paneline: $v on this host is too old. Paneline needs tmux 3.0 or newer (tested with 3.6a).\" >&2; exit 98;; esac; \
@@ -703,7 +705,10 @@ mod tests {
     #[test]
     fn attach_command_shape() {
         let c = attach_command("main");
-        assert!(c.starts_with("sh -c '") && c.ends_with("exec tmux -u -C new-session -A -s main'"));
+        assert!(
+            c.starts_with("sh -c '")
+                && c.ends_with("exec tmux -u -C attach-session -E -t \"=main\"'")
+        );
         assert_eq!(c.matches('\'').count(), 2, "only the outer single quotes");
         assert!(c.contains("tmux 1.") && c.contains("$HOME/.local/bin"));
     }

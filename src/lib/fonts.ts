@@ -3,6 +3,7 @@
 // Ids are lowercase slugs persisted in settings.json via api.setTerminalFont; `null` there means
 // the default (the system monospace, SF Mono, which WebKit exposes only as `ui-monospace`).
 
+import { windows } from "./platform";
 export interface TerminalFont {
   id: string;
   name: string;
@@ -15,21 +16,23 @@ export interface TerminalFont {
 export const DEFAULT_FONT_ID = "system";
 export const FONT_SIZE_MIN = 10;
 export const FONT_SIZE_MAX = 20;
-export const FONT_SIZE_DEFAULT = 13;
+export const FONT_SIZE_DEFAULT = 14;
 
 export const FONTS: readonly TerminalFont[] = [
   {
     id: "system",
-    name: "SF Mono (system)",
-    css: 'ui-monospace, "SF Mono", Menlo, monospace',
+    name: windows ? "Consolas (system)" : "SF Mono (system)",
+    css: windows
+      ? 'Consolas, "Cascadia Mono", monospace'
+      : 'ui-monospace, "SF Mono", Menlo, monospace',
     builtIn: true,
   },
-  { id: "menlo", name: "Menlo", css: "Menlo, monospace", builtIn: true },
+  { id: "menlo", name: "Menlo", css: "Menlo, monospace", builtIn: !windows },
   {
     id: "monaco",
     name: "Monaco",
     css: "Monaco, Menlo, monospace",
-    builtIn: true,
+    builtIn: !windows,
   },
   {
     id: "jetbrains-mono",

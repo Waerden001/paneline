@@ -3,7 +3,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
+import type { Book, Peer, Preview } from "./contacts";
+
 export type ConnTarget =
+  | { kind: "local" }
   | { kind: "alias"; alias: string }
   | {
       kind: "manual";
@@ -15,7 +18,7 @@ export type ConnTarget =
       options: [string, string][];
     };
 
-export type HostSource = "sshConfig" | "saved";
+export type HostSource = "local" | "sshConfig" | "saved";
 export interface HostEntry {
   id: string;
   name: string;
@@ -43,16 +46,9 @@ export interface TestResult {
   error: string | null;
 }
 
-/** One tmux session on a host. `created`/`activity` are Unix seconds; `attached` counts clients (incl. Paneline). */
-export interface SessionInfo {
-  name: string;
-  windows: number;
-  attached: number;
-  created: number;
-  activity: number;
-}
 /** Per-Mac settings (<app config dir>/settings.json). Host ids are HostEntry.id. */
 export interface Settings {
+  contacts?: Book | null;
   hiddenHosts: string[];
   /** Hosts that post no macOS notifications / Dock badge. */
   mutedHosts: string[];
@@ -82,13 +78,6 @@ export interface WindowInfo {
 export type ConnStatus =
   "connecting" | "connected" | "reconnecting" | "disconnected" | "error";
 
-export type TmuxAction =
-  | { type: "newWindow" }
-  | { type: "selectWindow"; windowId: string }
-  | { type: "selectPane"; paneId: string }
-  | { type: "killWindow"; windowId: string }
-  | { type: "renameWindow"; windowId: string; name: string };
-
 export interface OutputEvent {
   connId: string;
   paneId: string;
@@ -114,6 +103,26 @@ export interface RestoreEvent {
 }
 
 export const api = {
+  dictate: (english: boolean) => invoke<string>("dictate", { english }),
+  stopDictation: (cancel: boolean) =>
+    invoke<void>("stop_dictation", { cancel }),
+  saveContacts: (book: Book) => invoke<void>("save_contacts", { book }),
+  discover: (target: ConnTarget) => invoke<Peer[]>("discover", { target }),
+  createFriend: (
+    target: ConnTarget,
+    name: string,
+    directory: string,
+    program: string,
+  ) => invoke<Peer>("create_friend", { target, name, directory, program }),
+  openFriend: (target: ConnTarget, peer: Peer) =>
+    invoke<string>("open_friend", { target, peer }),
+  readDraft: (target: ConnTarget, path: string) =>
+    invoke<string>("read_draft", { target, path }),
+  needsReview: (connId: string) => invoke<boolean>("needs_review", { connId }),
+  previewForward: (connId: string) =>
+    invoke<Preview>("preview_forward", { connId }),
+  forward: (connId: string, text: string, token: string, screen: string) =>
+    invoke<void>("forward", { connId, text, token, screen }),
   listHosts: () => invoke<HostEntry[]>("list_hosts"),
   resolveHost: (target: ConnTarget) =>
     invoke<HostDetails>("resolve_host", { target }),
@@ -124,12 +133,6 @@ export const api = {
   deleteConnection: (id: string) => invoke<void>("delete_connection", { id }),
   testConnection: (target: ConnTarget) =>
     invoke<TestResult>("test_connection", { target }),
-  /** tmux sessions on the host (empty if no tmux server runs there). One ssh round trip. */
-  listSessions: (target: ConnTarget) =>
-    invoke<SessionInfo[]>("list_sessions", { target }),
-  /** End a tmux session on the host (`kill-session`). Its programs are terminated. */
-  killSession: (target: ConnTarget, name: string) =>
-    invoke<void>("kill_session", { target, name }),
   getSettings: () => invoke<Settings>("get_settings"),
   setHostMuted: (id: string, muted: boolean) =>
     invoke<Settings>("set_host_muted", { id, muted }),
@@ -152,8 +155,6 @@ export const api = {
     invoke<void>("set_tray_status", { connected, total }),
   setTerminalFont: (font: string | null, size: number | null) =>
     invoke<Settings>("set_terminal_font", { font, size }),
-  connect: (target: ConnTarget, session?: string) =>
-    invoke<string>("connect", { target, session: session ?? null }),
   disconnect: (connId: string) => invoke<void>("disconnect", { connId }),
   sendInput: (
     connId: string,
@@ -166,8 +167,6 @@ export const api = {
     invoke<void>("send_raw", { connId, paneId, data }),
   resize: (connId: string, cols: number, rows: number) =>
     invoke<void>("resize", { connId, cols, rows }),
-  tmuxAction: (connId: string, action: TmuxAction) =>
-    invoke<void>("tmux_action", { connId, action }),
   requestRestore: (connId: string, paneId: string) =>
     invoke<void>("request_restore", { connId, paneId }),
 };

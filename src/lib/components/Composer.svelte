@@ -1,14 +1,66 @@
 <script lang="ts">
-  import { tick, untrack } from "svelte";
-  import { app, type Conn } from "$lib/stores/app.svelte";
+  import { primaryKey, windows } from "$lib/platform";
+  import { tick, untrack, onDestroy } from "svelte";
+  import { app, activePane, type Conn } from "$lib/stores/app.svelte";
+  import { api, mockMode } from "$lib/backend";
   import QuickKeys from "./QuickKeys.svelte";
 
   let { conn }: { conn: Conn } = $props();
 
   let ta = $state<HTMLTextAreaElement | null>(null);
-  const MAX_LINES = 8;
+  const MAX_LINES = 12;
+  let keys = $state(false);
+  let listening = $state(false);
+  let finishing = $state(false);
+  let english = $state(false);
+  let cancelled = false;
+  function cancelVoice() {
+    if (!listening) return;
+    cancelled = true;
+    void api.stopDictation(true).catch(() => {});
+  }
+  onDestroy(cancelVoice);
+  async function dictate() {
+    if (listening) {
+      finishing = true;
+      try {
+        await api.stopDictation(false);
+      } catch {
+        cancelVoice();
+      }
+      return;
+    }
+    const owner = conn,
+      initial = owner.draft;
+    const position = ta?.selectionStart ?? initial.length;
+    listening = true;
+    cancelled = false;
+    try {
+      const text = await api.dictate(english);
+      if (!text || cancelled || !app.conns.includes(owner)) return;
+      const where = owner.draft === initial ? position : owner.draft.length;
+      app.editDraft(
+        owner,
+        owner.draft.slice(0, where) + text + owner.draft.slice(where),
+      );
+      await tick();
+      ta?.focus();
+      ta?.setSelectionRange(where + text.length, where + text.length);
+    } catch (e) {
+      if (!cancelled) app.flash(String(e));
+    } finally {
+      listening = false;
+      finishing = false;
+    }
+  }
+  let sending = $state(false);
 
-  const connected = $derived(conn.status === "connected");
+  const count = $derived(
+    app.letters.filter((l) => l.from === conn.friend?.id && l.status !== "sent")
+      .length,
+  );
+
+  const connected = $derived(conn.status === "connected" && !!activePane(conn));
   const raw = $derived(app.raw);
 
   function grow() {
@@ -64,14 +116,27 @@
   }
 
   async function submit() {
-    const text = conn.draft;
-    app.setDraft(conn, "");
-    const ok = await app.send(text);
-    if (!ok && conn.draft === "") app.setDraft(conn, text);
+    const origin = conn;
+    const text = origin.draft;
+    if (
+      !connected ||
+      sending ||
+      listening ||
+      app.shown !== origin ||
+      !text.trim()
+    )
+      return;
+    sending = true;
+    try {
+      const ok = await app.send(text);
+      if (ok && origin.draft === text) app.setDraft(origin, "");
+    } finally {
+      sending = false;
+    }
   }
 
   function onkeydown(e: KeyboardEvent) {
-    if (!ta || e.isComposing) return;
+    if (!ta || e.isComposing || e.keyCode === 229) return;
     if (
       e.key === "Enter" &&
       !e.shiftKey &&
@@ -80,7 +145,7 @@
       !e.ctrlKey
     ) {
       e.preventDefault();
-      void submit();
+      if (!e.repeat) void submit();
       return;
     }
     if (e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
@@ -101,7 +166,88 @@
 
 <div class="composer">
   <div class="strip">
-    <QuickKeys disabled={!connected} />
+    <button
+      class="quiet"
+      disabled={listening}
+      title={"转发选中文字、输入框内容或文件 (" + primaryKey + "J)"}
+      onmousedown={(e) => e.preventDefault()}
+      onclick={() => app.startReview(conn)}
+    >
+      <svg
+        width="17"
+        height="17"
+        viewBox="0 0 20 20"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.6"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path d="M11 3l7 6-7 6v-4c-5 0-7 1-9 5 0-7 4-10 9-10Z" />
+      </svg>
+      转发文稿{count ? " · " + count : ""}
+    </button>
+    <button
+      class="quiet"
+      class:enabled={keys}
+      aria-pressed={keys}
+      onclick={() => (keys = !keys)}
+    >
+      快捷键
+    </button>
+    {#if !raw && windows}
+      <button
+        class="quiet"
+        title="聚焦草稿，然后按 Win + H 启用 Windows 语音输入"
+        onclick={() => {
+          ta?.focus();
+          app.flash("请按 Win + H 打开系统语音输入，核对草稿后再发送。");
+        }}
+      >
+        听写 · Win+H
+      </button>
+    {:else if !raw}
+      <button
+        class="quiet"
+        disabled={finishing}
+        class:recording={listening}
+        title="在 Mac 上离线听写，停止后写入草稿"
+        onmousedown={(e) => e.preventDefault()}
+        onclick={dictate}
+      >
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.7"
+          stroke-linecap="round"
+          aria-hidden="true"
+        >
+          <rect x="9" y="2" width="6" height="13" rx="3" /><path
+            d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-3 0h6"
+          />
+        </svg>{finishing
+          ? "正在转写…"
+          : listening
+            ? "停止听写"
+            : mockMode
+              ? "模拟听写"
+              : "听写"}
+      </button>
+      {#if listening}
+        <button class="quiet" onclick={cancelVoice}>取消</button>
+      {:else}
+        <button
+          class="quiet language"
+          title="切换听写语言"
+          onclick={() => (english = !english)}
+        >
+          {english ? "EN" : "中"}
+        </button>
+      {/if}
+    {/if}
     <div class="spacer"></div>
     <button
       type="button"
@@ -109,19 +255,20 @@
       class:on={raw}
       aria-pressed={raw}
       title="Raw mode: keys go straight to the terminal (Ctrl+`)"
-      disabled={!connected}
+      disabled={!connected || listening}
       onmousedown={(e) => e.preventDefault()}
       onclick={() => app.toggleRaw()}
     >
-      <span class="led" aria-hidden="true"></span>Raw <kbd>⌃`</kbd>
+      <span class="led" aria-hidden="true"></span>直通 <kbd>⌃`</kbd>
     </button>
   </div>
+  {#if keys || raw}<QuickKeys disabled={!connected} />{/if}
   {#if raw}
     <!-- The input line is hidden in raw mode (keys go to the terminal); its draft is kept. -->
     <div class="raw-bar" role="status">
       <span class="led" aria-hidden="true"></span>
-      <span class="raw-text">Raw mode — keys go straight to the terminal</span>
-      <span class="raw-hint"><kbd>⌃`</kbd> to switch back</span>
+      <span class="raw-text">直通模式 · 按键直接发往终端</span>
+      <span class="raw-hint"><kbd>⌃`</kbd> 返回</span>
       <div class="spacer"></div>
       <button
         type="button"
@@ -130,7 +277,7 @@
         onmousedown={(e) => e.preventDefault()}
         onclick={() => app.toggleRaw()}
       >
-        Use input line
+        返回编辑
       </button>
     </div>
   {:else}
@@ -139,8 +286,10 @@
         bind:this={ta}
         bind:value={() => conn.draft, (v) => app.editDraft(conn, v)}
         rows="1"
-        class="mono"
-        placeholder="Type a command — Enter to send, ⇧Enter for a new line, ↑ for history"
+        aria-label="消息草稿"
+        placeholder={"发消息给 " +
+          (conn.friend?.name ?? conn.label) +
+          "　·　⇧ Enter 换行"}
         spellcheck="false"
         autocomplete="off"
         autocapitalize="off"
@@ -148,12 +297,12 @@
       <button
         type="button"
         class="btn primary send"
-        title="Send (Enter)"
-        disabled={!connected}
+        title="发送 (Enter)"
+        disabled={!connected || sending || listening || !conn.draft.trim()}
         onmousedown={(e) => e.preventDefault()}
         onclick={submit}
       >
-        Send
+        {sending ? "发送中" : "发送"}
       </button>
     </div>
   {/if}
@@ -165,14 +314,27 @@
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 8px 12px 12px;
+    padding: 10px 16px 16px;
     border-top: 1px solid var(--border);
     background: var(--surface-2);
   }
   .strip {
+    flex-wrap: wrap;
     display: flex;
     align-items: center;
     gap: 8px;
+  }
+  .recording {
+    color: var(--red);
+  }
+  .language {
+    padding: 3px;
+    font-size: 11px;
+    border: 1px solid var(--border);
+    margin-left: -9px;
+  }
+  .enabled {
+    background: var(--accent-soft);
   }
   .spacer {
     flex: 1;
@@ -230,14 +392,16 @@
   textarea {
     flex: 1;
     resize: none;
-    min-height: 38px;
+    min-width: 0;
+    min-height: 80px;
     padding: 8px 10px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius);
     background: var(--surface);
     color: var(--text-1);
-    font-size: 13px;
-    line-height: 20px;
+    font-family: var(--font);
+    font-size: 14px;
+    line-height: 22px;
     outline: none;
     overflow-y: hidden;
   }

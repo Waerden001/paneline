@@ -1,5 +1,5 @@
 //! Small per-Mac app settings in <app config dir>/settings.json
-//! (~/Library/Application Support/dev.bobchou.paneline/settings.json on macOS).
+//! (~/Library/Application Support/dev.waerden.paneline.chat/settings.json on macOS).
 use crate::error::AppResult;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -8,6 +8,7 @@ use std::sync::Mutex;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub contacts: Option<serde_json::Value>,
     /// Host ids (`HostEntry.id`) hidden from the main host list.
     pub hidden_hosts: Vec<String>,
     /// Host ids whose bells / notifications post no macOS notification and no Dock badge.
@@ -118,6 +119,9 @@ mod tests {
         st.update(|s| set_muted(s, "cfg:c8gn", true)).unwrap();
         assert_eq!(st.get().unwrap().muted_hosts, vec!["cfg:c8gn"]);
         assert_eq!(s.working_hosts, vec!["cfg:c8gn"]);
+        let book = serde_json::json!({"friends":[{"name":"UX","avatar":"studio","pin":10}],"groups":["studio"]});
+        st.update(|s| s.contacts = Some(book.clone())).unwrap();
+        assert_eq!(st.get().unwrap().contacts, Some(book));
         st.update(|s| set_hidden(s, "cfg:git.example.com", false))
             .unwrap();
         assert!(st.get().unwrap().hidden_hosts.is_empty());

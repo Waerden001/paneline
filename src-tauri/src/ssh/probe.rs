@@ -169,6 +169,7 @@ mod tests {
         assert!(!inner.contains(['\'', '\n', '!']));
     }
 
+    #[cfg(unix)]
     #[test]
     fn script_runs_locally_under_sh() {
         // The probe itself, without ssh: proves it is valid POSIX sh and prints PL_OK.

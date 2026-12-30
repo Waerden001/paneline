@@ -52,6 +52,7 @@ const NO_COMMANDS =
 /** The command a user would type to reproduce the connection in a terminal. */
 export function sshCommand(target: ConnTarget | null | undefined): string {
   if (!target) return "ssh <host>";
+  if (target.kind === "local") return "tmux list-sessions";
   if (target.kind === "alias") return `ssh ${target.alias}`;
   const parts = ["ssh"];
   if (target.port) parts.push("-p", String(target.port));

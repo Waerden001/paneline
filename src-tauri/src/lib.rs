@@ -1,20 +1,27 @@
 //! OWNER: architect.
+#[cfg(feature = "desktop")]
 mod commands;
+#[cfg(feature = "desktop")]
+mod dictation;
 pub mod error;
 pub mod settings;
 pub mod ssh;
+#[cfg(feature = "desktop")]
 mod state;
 pub mod tmux;
+#[cfg(feature = "desktop")]
 mod tray;
 pub mod types;
 
+#[cfg(feature = "desktop")]
 use std::sync::Arc;
+#[cfg(feature = "desktop")]
 use tauri::{Manager as _, RunEvent, WindowEvent};
 
+#[cfg(feature = "desktop")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let dir = app.path().app_config_dir()?;
@@ -37,26 +44,33 @@ pub fn run() {
                 && window.label() == "main"
                 && !tray::quitting()
             {
+                dictation::stop_dictation(true);
                 api.prevent_close();
                 let _ = window.hide();
             }
         })
         .invoke_handler(tauri::generate_handler![
+            dictation::dictate,
+            dictation::stop_dictation,
             commands::list_hosts,
+            commands::discover,
+            commands::create_friend,
+            commands::open_friend,
+            commands::read_draft,
+            commands::needs_review,
+            commands::preview_forward,
+            commands::forward,
+            commands::save_contacts,
             commands::resolve_host,
             commands::parse_ssh_command,
             commands::save_connection,
             commands::delete_connection,
             commands::test_connection,
-            commands::connect,
             commands::disconnect,
             commands::send_input,
             commands::send_raw,
             commands::resize,
-            commands::tmux_action,
             commands::request_restore,
-            commands::list_sessions,
-            commands::kill_session,
             commands::get_settings,
             commands::set_host_hidden,
             commands::set_host_muted,
@@ -71,6 +85,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| match event {
             // Dock icon clicked while the window is hidden.
+            #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => tray::show_main(app),
             RunEvent::ExitRequested { .. } => tray::set_quitting(),
             _ => {}

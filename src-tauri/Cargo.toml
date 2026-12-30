@@ -1,11 +1,21 @@
 [package]
 name = "paneline"
-version = "0.4.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.6.0"
+description = "PaneLine Chat for macOS and Windows"
+authors = ["PaneLine contributors"]
+license = "MIT"
 edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = ["desktop"]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:tauri-plugin-notification"]
+
+[[bin]]
+name = "paneline"
+path = "src/main.rs"
+required-features = ["desktop"]
 
 [lib]
 # The `_lib` suffix may seem redundant but it is necessary
@@ -15,11 +25,13 @@ name = "paneline_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2", optional = true, features = [] }
+
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
 
 [dependencies]
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-opener = "2"
+tauri = { version = "2", optional = true, features = ["tray-icon", "image-png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1.54.2", features = ["process", "io-util", "sync", "time", "macros", "rt-multi-thread"] }
@@ -28,7 +40,7 @@ shell-words = "1.1.1"
 dirs = "7.0.0"
 base64 = "0.23.1"
 uuid = { version = "1.29.3", features = ["v4"] }
-tauri-plugin-notification = "2"
+tauri-plugin-notification = { version = "2", optional = true }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

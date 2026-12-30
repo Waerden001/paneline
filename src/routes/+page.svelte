@@ -1,340 +1,298 @@
 <script lang="ts">
+  import { primaryModifier, primaryKey, windows } from "$lib/platform";
   import { onMount } from "svelte";
-  import { app } from "$lib/stores/app.svelte";
+  import { app, activePane, errText } from "$lib/stores/app.svelte";
+  import type { Contact } from "$lib/contacts";
   import Sidebar from "$lib/components/Sidebar.svelte";
-  import HostDetails from "$lib/components/HostDetails.svelte";
-  import NewConnectionDialog from "$lib/components/NewConnectionDialog.svelte";
-  import WindowTabs from "$lib/components/WindowTabs.svelte";
+  import ContactDialog from "$lib/components/ContactDialog.svelte";
+  import ForwardDialog from "$lib/components/ForwardDialog.svelte";
+  import Groups from "$lib/components/Groups.svelte";
+  import Avatar from "$lib/components/Avatar.svelte";
   import TerminalView from "$lib/components/TerminalView.svelte";
   import Composer from "$lib/components/Composer.svelte";
-  import ConnectionError from "$lib/components/ConnectionError.svelte";
-  import ErrorView from "$lib/components/ErrorView.svelte";
-
-  let dialogOpen = $state(false);
-
+  let dialog = $state<"contact" | "groups" | null>(null);
+  let editing = $state<Contact | null>(null);
+  let sidebar: Sidebar;
+  let loaded = $state(false);
   const shown = $derived(app.shown);
-  const host = $derived(app.selectedHost);
-
+  const friend = $derived(app.selected);
+  const broken = $derived(
+    shown?.status === "error" ||
+      shown?.status === "disconnected" ||
+      (shown?.status === "connected" &&
+        shown.windows.length > 0 &&
+        !activePane(shown)),
+  );
   onMount(() => {
-    void app.init();
+    void app
+      .init()
+      .catch((e) => (app.bookError = errText(e)))
+      .finally(() => (loaded = true));
   });
-
+  function edit(f: Contact | null = null) {
+    editing = f;
+    dialog = "contact";
+  }
   function onkeydown(e: KeyboardEvent) {
-    // Shortcuts only with a modifier, never while composing text (IME) or while a modal is up.
-    if (e.isComposing || e.keyCode === 229) return;
-    if (dialogOpen || document.querySelector("dialog[open]")) return;
-    // Ctrl+` toggles raw mode (also while the terminal has focus).
+    if (
+      e.isComposing ||
+      e.keyCode === 229 ||
+      dialog ||
+      app.reviewOpen ||
+      document.querySelector("dialog[open]")
+    )
+      return;
     if (
       e.ctrlKey &&
       !e.metaKey &&
       !e.altKey &&
-      !e.shiftKey &&
-      (e.key === "`" || e.code === "Backquote")
+      e.code === "Backquote" &&
+      shown
     ) {
-      if (!shown) return;
       e.preventDefault();
-      e.stopPropagation();
       if (!e.repeat) app.toggleRaw();
       return;
     }
-    // ⌘+ / ⌘= / ⌘− / ⌘0: terminal font size (⌘+ is ⌘⇧= on most layouts, so before the
-    // no-Shift rule below).
-    if (
-      e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      ["+", "=", "-", "_", "0"].includes(e.key)
-    ) {
+    if (!primaryModifier(e) || (windows && app.raw)) return;
+    const k = e.key.toLowerCase();
+    if (["+", "=", "-", "0"].includes(k)) {
       e.preventDefault();
-      e.stopPropagation();
-      app.bumpFontSize(
-        e.key === "0" ? 0 : e.key === "-" || e.key === "_" ? -1 : 1,
-      );
+      app.bumpFontSize(k === "0" ? 0 : k === "-" ? -1 : 1);
       return;
     }
-    if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    const k = e.key.toLowerCase();
-    if (k === "n") {
+    if (k === "n" && !app.bookError) {
       e.preventDefault();
-      e.stopPropagation();
-      dialogOpen = true;
-      return;
+      edit();
+    }
+    if (k === "f") {
+      e.preventDefault();
+      sidebar.focus();
     }
     if (!shown) return;
-    if (k === "t") {
+    if (k === "k") {
       e.preventDefault();
-      e.stopPropagation();
-      if (!e.repeat) app.newWindow();
-    } else if (k === "k") {
-      e.preventDefault();
-      e.stopPropagation();
-      // The input line is hidden in raw mode: bring it back (it takes focus when it appears).
       if (app.raw) app.toggleRaw();
       else app.focusComposer();
-    } else if (/^[1-9]$/.test(e.key)) {
+    }
+    if (k === "j") {
       e.preventDefault();
-      e.stopPropagation();
-      app.selectWindowAt(Number(e.key) - 1);
+      app.startReview(shown);
     }
   }
 </script>
 
 <svelte:window onkeydowncapture={onkeydown} />
-
 <div class="app">
-  <Sidebar onnew={() => (dialogOpen = true)} />
-
-  {#snippet notice()}
-    {#if app.notice}
-      <div class="banner err" role="alert">
-        <span class="icon" aria-hidden="true">!</span>
-        <span class="msg"><ErrorView inline text={app.notice} /></span>
-        <button type="button" class="link" onclick={() => (app.notice = null)}>
-          Dismiss
+  <Sidebar
+    bind:this={sidebar}
+    onadd={() => edit()}
+    ongroups={() => (dialog = "groups")}
+    onedit={edit}
+  />
+  <main>
+    {#if friend}
+      <header>
+        <Avatar name={friend.name} avatar={friend.avatar} size={31} />
+        <h1>{friend.name}</h1>
+        <span
+          class="state"
+          class:online={shown?.status === "connected" && !broken}
+        >
+          {broken
+            ? "连接异常"
+            : shown?.status === "connected"
+              ? "已连接"
+              : shown
+                ? "连接中"
+                : "未连接"}
+        </span>
+        <div class="spacer"></div>
+        <button
+          class="quiet"
+          onclick={() => {
+            if (friend) {
+              friend.pin = friend.pin ? 0 : Date.now();
+              app.saveBook();
+            }
+          }}
+        >
+          {friend.pin ? "取消置顶" : "置顶"}
         </button>
+        <button
+          class="quiet more"
+          aria-label="好友详情"
+          title="好友详情"
+          onclick={() => edit(friend)}
+        >
+          •••
+        </button>
+      </header>
+    {/if}
+    {#if app.bookError || app.saveError}
+      <div class="banner danger" role="alert">
+        {app.bookError || app.saveError}
+        {#if app.saveError}<button class="btn" onclick={() => app.saveBook()}>
+            重试
+          </button>{/if}
       </div>
     {/if}
-  {/snippet}
-
-  <main>
-    {#if shown}
-      <WindowTabs conn={shown} />
-      {@render notice()}
-      {#if shown.status === "error"}
-        <ConnectionError conn={shown} />
-      {:else}
-        {#if shown.status === "reconnecting"}
-          <div class="banner warn" role="status">
-            <span class="spin" aria-hidden="true"></span>
-            <div class="text">
-              <span class="title">Reconnecting to {shown.label}…</span>
-              {#if shown.message}<span class="msg">
-                  <ErrorView inline text={shown.message} />
-                </span>{/if}
-            </div>
+    {#if app.notice}<div class="banner" role="status">
+        {app.notice}<button class="quiet" onclick={() => (app.notice = null)}>
+          ✕
+        </button>
+      </div>{/if}
+    {#if shown && friend}
+      {#if broken}
+        <div class="empty">
+          <h2>暂时无法连接 {friend.name}</h2>
+          <p>{shown.message || "原窗格已关闭，请在好友详情中重新绑定。"}</p>
+          <div>
+            <button class="btn" onclick={() => edit(friend)}>好友详情</button>
             <button
-              type="button"
-              class="link"
-              onclick={() => app.close(shown.uid)}
-            >
-              Disconnect
-            </button>
-          </div>
-        {:else if shown.status === "disconnected"}
-          <div class="banner" role="status">
-            <span class="icon" aria-hidden="true">–</span>
-            <div class="text">
-              <span class="title">Disconnected from {shown.label}</span>
-              {#if shown.message}<span class="msg">
-                  <ErrorView inline text={shown.message} />
-                </span>{/if}
-            </div>
-            <button
-              type="button"
-              class="link"
+              class="btn primary"
               onclick={() => app.reconnect(shown.uid)}
             >
-              Reconnect
-            </button>
-            <button
-              type="button"
-              class="link"
-              onclick={() => app.close(shown.uid)}
-            >
-              Close
+              重新连接
             </button>
           </div>
-        {/if}
-        <TerminalView conn={shown} />
-        <Composer conn={shown} />
+        </div>
+      {:else}
+        {#if shown.status === "reconnecting"}<div class="banner">
+            正在重连，原会话和草稿已保留
+          </div>{/if}
+        {#key shown.uid}<TerminalView conn={shown} />{/key}
       {/if}
-    {:else if host}
-      {@render notice()}
-      <HostDetails {host} />
-    {:else}
-      {@render notice()}
+      {#key shown.uid}<Composer conn={shown} />{/key}
+    {:else if loaded && !app.bookError}
       <div class="empty">
-        <div class="empty-mark" aria-hidden="true">&gt;_</div>
-        <h1>
-          {app.hosts.length ? "Pick a host to connect" : "Add your first host"}
-        </h1>
+        <div class="mark" aria-hidden="true">
+          <svg
+            width="33"
+            height="33"
+            viewBox="0 0 32 32"
+            stroke="currentColor"
+            stroke-width="2"
+            fill="none"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+          >
+            <path d="M5 5h22v17H15l-7 5v-5H5Z" /><path
+              d="m10 10 4 4-4 4m7-1h5"
+            />
+          </svg>
+        </div>
+        <h2>{friend ? "找不到连接配置" : "PaneLine"}</h2>
         <p>
-          {app.hosts.length
-            ? "Choose a host from the sidebar, or add one with “New connection”."
-            : "Hosts from ~/.ssh/config appear in the sidebar. You can also add one by hand or paste an ssh command."}
+          {friend
+            ? "请检查这位好友的机器和会话。"
+            : "从本机或 SSH 主机加入已有的 tmux 会话，也可以创建一位新好友。"}
         </p>
-        <button type="button" class="btn" onclick={() => (dialogOpen = true)}>
-          New connection… <kbd>⌘N</kbd>
+        <button class="btn primary" onclick={() => edit(friend ?? null)}>
+          {friend ? "好友详情" : "添加好友　" + primaryKey + "N"}
         </button>
       </div>
     {/if}
   </main>
 </div>
-
-<NewConnectionDialog bind:open={dialogOpen} />
+{#if dialog === "contact"}<ContactDialog
+    {editing}
+    close={() => (dialog = null)}
+  />{/if}
+{#if dialog === "groups"}<Groups close={() => (dialog = null)} />{/if}
+{#if app.reviewOpen && friend}<ForwardDialog source={friend} />{/if}
 
 <style>
   .app {
     display: flex;
     height: 100vh;
-    min-height: 0;
   }
   main {
     flex: 1;
+    min-height: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    min-height: 0;
     background: var(--surface);
   }
+  header,
   .banner {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 7px 10px 7px 14px;
-    font-size: 12px;
-    line-height: 18px;
-    border-bottom: 1px solid var(--border);
-    background: var(--grey-100);
-    color: var(--text-2);
     flex: none;
-  }
-  .banner.warn {
-    background: #fdf8ea;
-    border-bottom-color: #f0e3bd;
-    color: #6f5200;
-  }
-  .banner.err {
-    background: #fdf2f2;
-    border-bottom-color: #f2d5d5;
-    color: #a32626;
-  }
-  .text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .title {
-    font-weight: 600;
-  }
-  .msg {
-    flex: 1;
-    min-width: 0;
-    max-height: 72px;
-    overflow: auto;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    font-size: 11.5px;
-    user-select: text;
-    -webkit-user-select: text;
-  }
-  .banner.err > .msg {
-    font-size: 12px;
-  }
-  .icon {
-    flex: none;
-    width: 14px;
-    height: 14px;
-    margin-top: 2px;
-    border-radius: 50%;
-    background: currentColor;
-    display: grid;
-    place-items: center;
-    font-size: 10px;
-    font-weight: 700;
-    line-height: 1;
-  }
-  .banner.err .icon {
-    background: var(--red);
-    color: #fff;
-  }
-  .banner:not(.err) .icon {
-    background: var(--grey-400);
-    color: #fff;
-  }
-  .link {
-    flex: none;
-    border: none;
-    background: transparent;
-    color: inherit;
-    font-weight: 600;
-    font-size: 12px;
-    line-height: 18px;
-    padding: 0 6px;
-    border-radius: 5px;
-    cursor: default;
-  }
-  .link:hover {
-    background: rgba(0, 0, 0, 0.06);
-  }
-  .link:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: 0;
-  }
-  .spin {
-    flex: none;
-    width: 11px;
-    height: 11px;
-    margin-top: 3.5px;
-    border: 1.5px solid currentColor;
-    border-top-color: transparent;
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .empty {
-    flex: 1;
-    display: flex;
-    flex-direction: column;
     align-items: center;
-    justify-content: center;
-    gap: 8px;
-    padding: 32px;
-    text-align: center;
+    gap: 10px;
+    padding: 14px 19px;
+    border-bottom: 1px solid var(--border);
   }
-  /* The app icon's look: blue gradient tile, prompt in the top-left. */
-  .empty-mark {
-    box-sizing: border-box;
-    width: 44px;
-    height: 44px;
-    margin-bottom: 8px;
-    padding: 6px 0 0 7px;
-    border: 1px solid #2a5bd0;
-    border-radius: 10px;
-    display: grid;
-    place-items: start;
-    font-family: var(--mono);
-    font-size: 15px;
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: -0.06em;
-    color: #ffffff;
-    background: linear-gradient(150deg, #4e8dff 0%, #3065e1 100%);
-    box-shadow:
-      inset 0 1px 0 rgba(255, 255, 255, 0.22),
-      0 2px 6px rgba(48, 101, 225, 0.22);
+  .banner {
+    padding: 8px 15px;
+    justify-content: space-between;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    user-select: text;
+    max-height: 125px;
+    overflow: auto;
+    background: var(--surface-2);
   }
-  .empty h1 {
+  .spacer {
+    flex: 1;
+  }
+  h1,
+  h2 {
     margin: 0;
     font-size: 16px;
     font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .state {
+    font-size: 12px;
+    color: var(--text-2);
+    white-space: nowrap;
+  }
+  .online:before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 100%;
+    background: var(--green);
+    margin-right: 5px;
+    vertical-align: 2px;
+  }
+  .more {
+    letter-spacing: 2px;
+  }
+  .empty {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    padding: 22px;
+    text-align: center;
+    overflow: auto;
+  }
+  .mark {
+    display: grid;
+    place-items: center;
+    width: 62px;
+    height: 62px;
+    border-radius: 17px;
+    background: var(--accent);
+    color: white;
   }
   .empty p {
-    max-width: 360px;
-    margin: 0 0 8px;
-    color: var(--text-3);
-    line-height: 1.5;
+    max-width: 390px;
+    color: var(--text-2);
+    line-height: 1.7;
+    margin: 0 0 6px;
+    word-break: break-word;
+    user-select: text;
+    white-space: pre-wrap;
   }
-  kbd {
-    margin-left: 8px;
-    font-family: var(--font);
-    font-size: 12px;
-    color: var(--text-3);
+  .empty button {
+    height: 33px;
   }
 </style>

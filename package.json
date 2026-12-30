@@ -1,10 +1,11 @@
 {
-  "name": "paneline",
-  "version": "0.4.0",
-  "description": "",
+  "name": "paneline-chat",
+  "version": "0.6.0",
+  "description": "PaneLine desktop chat for local and remote tmux agents",
   "type": "module",
   "scripts": {
     "dev": "vite dev",
+    "test": "node --experimental-strip-types --test tests/contacts.test.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "prepare": "svelte-kit sync || echo ''",
@@ -17,7 +18,6 @@
   "license": "MIT",
   "dependencies": {
     "@tauri-apps/api": "^2",
-    "@tauri-apps/plugin-opener": "^2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0"
   },

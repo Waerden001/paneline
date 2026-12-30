@@ -6,9 +6,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ConnTarget {
+    Local,
     /// `ssh <alias>`; everything else comes from ~/.ssh/config.
     #[serde(rename_all = "camelCase")]
-    Alias { alias: String },
+    Alias {
+        alias: String,
+    },
     /// Manually entered: `ssh [-l user] [-p port] [-i identity] [-J jump] [-o K=V]... host`
     #[serde(rename_all = "camelCase")]
     Manual {
@@ -26,6 +29,7 @@ pub enum ConnTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum HostSource {
+    Local,
     SshConfig,
     Saved,
 }

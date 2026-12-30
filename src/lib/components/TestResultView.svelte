@@ -24,32 +24,32 @@
   <div>
     <div class="ok-title" class:warn={!tmuxOk}>
       {!result.tmuxVersion
-        ? "Connected, but tmux is missing"
+        ? "连接成功，未找到 tmux"
         : tmuxOk
-          ? "Connection works"
-          : "Connected, but tmux is too old"}
+          ? "连接成功"
+          : "连接成功，tmux 版本过低"}
     </div>
     <dl class="result">
-      <dt>Latency</dt>
+      <dt>延迟</dt>
       <dd>{result.latencyMs != null ? `${result.latencyMs} ms` : "—"}</dd>
-      <dt>OS</dt>
+      <dt>系统</dt>
       <dd>{result.os ?? "—"}</dd>
       <dt>tmux</dt>
       <dd class:missing={!tmuxOk}>
         {result.tmuxVersion
           ? tmuxOk
             ? result.tmuxVersion
-            : `${result.tmuxVersion} — Paneline needs tmux 3.0 or newer`
-          : "not found — tmux 3.x is required"}
+            : `${result.tmuxVersion} — 需要 tmux 3.0 或更高版本`
+          : "需要安装 tmux 3.x"}
       </dd>
       <dt>claude</dt>
       <dd class:dim={!result.claudeVersion}>
-        {result.claudeVersion ?? "not installed"}
+        {result.claudeVersion ?? "未找到"}
       </dd>
     </dl>
   </div>
 {:else}
-  <ErrorView title="Connection failed" text={result.error} {target} {hostId} />
+  <ErrorView title="连接失败" text={result.error} {target} {hostId} />
 {/if}
 
 <style>

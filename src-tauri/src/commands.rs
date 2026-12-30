@@ -11,6 +11,20 @@ pub async fn list_hosts(state: State<'_, AppState>) -> AppResult<Vec<HostEntry>>
         Some(p) if p.exists() => ssh::list_config_hosts(&p)?,
         _ => vec![],
     };
+    out.insert(
+        0,
+        HostEntry {
+            id: "local".into(),
+            name: if cfg!(windows) {
+                "本机 · WSL"
+            } else {
+                "本机"
+            }
+            .into(),
+            source: HostSource::Local,
+            target: ConnTarget::Local,
+        },
+    );
     for s in state.store.list()? {
         out.push(HostEntry {
             id: s.id,
@@ -48,18 +62,6 @@ pub fn delete_connection(state: State<'_, AppState>, id: String) -> AppResult<()
 #[tauri::command]
 pub async fn test_connection(target: ConnTarget) -> AppResult<TestResult> {
     ssh::test_connection(&target).await
-}
-
-#[tauri::command]
-pub async fn connect(
-    state: State<'_, AppState>,
-    target: ConnTarget,
-    session: Option<String>,
-) -> AppResult<String> {
-    let session = session
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| crate::tmux::DEFAULT_SESSION.into());
-    state.tmux.connect(target, session).await
 }
 
 #[tauri::command]
@@ -103,31 +105,12 @@ pub async fn resize(
 }
 
 #[tauri::command]
-pub async fn tmux_action(
-    state: State<'_, AppState>,
-    conn_id: String,
-    action: TmuxAction,
-) -> AppResult<()> {
-    state.tmux.action(&conn_id, action).await
-}
-
-#[tauri::command]
 pub async fn request_restore(
     state: State<'_, AppState>,
     conn_id: String,
     pane_id: String,
 ) -> AppResult<()> {
     state.tmux.request_restore(&conn_id, &pane_id).await
-}
-
-#[tauri::command]
-pub async fn list_sessions(target: ConnTarget) -> AppResult<Vec<SessionInfo>> {
-    crate::tmux::sessions::list(&target).await
-}
-
-#[tauri::command]
-pub async fn kill_session(target: ConnTarget, name: String) -> AppResult<()> {
-    crate::tmux::sessions::kill(&target, &name).await
 }
 
 #[tauri::command]
@@ -202,6 +185,26 @@ pub fn notify(app: tauri::AppHandle, title: String, body: String) -> AppResult<(
 pub fn set_attention_count(app: tauri::AppHandle, count: u32) -> AppResult<()> {
     use tauri::Manager as _;
     if let Some(w) = app.get_webview_window("main") {
+        #[cfg(windows)]
+        {
+            let icon = if count > 0 {
+                let mut pixels = vec![0; 16 * 16 * 4];
+                for y in 0..16_i32 {
+                    for x in 0..16_i32 {
+                        if (2 * x - 15).pow(2) + (2 * y - 15).pow(2) <= 196 {
+                            let i = ((y * 16 + x) * 4) as usize;
+                            pixels[i..i + 4].copy_from_slice(&[239, 68, 68, 255]);
+                        }
+                    }
+                }
+                Some(tauri::image::Image::new_owned(pixels, 16, 16))
+            } else {
+                None
+            };
+            w.set_overlay_icon(icon)
+                .map_err(|e| crate::error::AppError::Invalid(e.to_string()))?;
+        }
+        #[cfg(not(windows))]
         w.set_badge_count((count > 0).then_some(i64::from(count)))
             .map_err(|e| crate::error::AppError::Invalid(format!("badge failed: {e}")))?;
     }
@@ -239,4 +242,64 @@ pub fn set_terminal_font(
         s.terminal_font = font;
         s.terminal_font_size = size;
     })
+}
+
+use crate::tmux::friends::{self, Peer, Preview};
+
+#[tauri::command]
+pub async fn discover(target: ConnTarget) -> AppResult<Vec<Peer>> {
+    friends::discover(&target).await
+}
+
+#[tauri::command]
+pub async fn create_friend(
+    target: ConnTarget,
+    name: String,
+    directory: String,
+    program: String,
+) -> AppResult<Peer> {
+    friends::create(&target, &name, &directory, &program).await
+}
+
+#[tauri::command]
+pub async fn open_friend(
+    state: State<'_, AppState>,
+    target: ConnTarget,
+    peer: Peer,
+) -> AppResult<String> {
+    state.tmux.open_friend(target, peer)
+}
+
+#[tauri::command]
+pub async fn read_draft(target: ConnTarget, path: String) -> AppResult<String> {
+    friends::read_draft(&target, &path).await
+}
+
+#[tauri::command]
+pub async fn needs_review(state: State<'_, AppState>, conn_id: String) -> AppResult<bool> {
+    state.tmux.needs_review(&conn_id).await
+}
+
+#[tauri::command]
+pub async fn preview_forward(state: State<'_, AppState>, conn_id: String) -> AppResult<Preview> {
+    state.tmux.preview(&conn_id).await
+}
+
+#[tauri::command]
+pub async fn forward(
+    state: State<'_, AppState>,
+    conn_id: String,
+    text: String,
+    token: String,
+    screen: String,
+) -> AppResult<()> {
+    state.tmux.forward(&conn_id, &text, &token, &screen).await
+}
+
+#[tauri::command]
+pub fn save_contacts(state: State<'_, AppState>, book: serde_json::Value) -> AppResult<()> {
+    state
+        .settings
+        .update(|settings| settings.contacts = Some(book))?;
+    Ok(())
 }

@@ -275,7 +275,7 @@ mod tests {
         fs::write(
             d.join("config"),
             format!(
-                "Include {}\nInclude /nonexistent/paneline/*\nHost two\n",
+                "Include \"{}\"\nInclude /nonexistent/paneline/*\nHost two\n",
                 other.display()
             ),
         )

@@ -31,12 +31,19 @@ pub fn ssh_program() -> PathBuf {
     PathBuf::from("ssh")
 }
 
-/// Options Paneline adds to every ssh invocation. They must not change *whether* a
-/// host is reachable compared to the user's terminal (no auth/host-key changes).
+/// Non-interactive authenticated sessions only. Never expose a forwarded agent or port.
 pub fn base_options() -> Vec<String> {
     [
         "-o",
         "BatchMode=yes",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ClearAllForwardings=yes",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "ForwardX11=no",
         "-o",
         "ConnectTimeout=10",
         "-o",
@@ -59,6 +66,7 @@ pub fn target_args(target: &ConnTarget) -> AppResult<Vec<String>> {
     let bad_host =
         |h: &str| h.is_empty() || h.starts_with('-') || bad(h) || h.contains(char::is_whitespace);
     match target {
+        ConnTarget::Local => Ok(vec![]),
         ConnTarget::Alias { alias } => {
             if bad_host(alias) {
                 return Err(AppError::Invalid(format!("bad host alias: {alias:?}")));
@@ -119,6 +127,48 @@ pub fn target_args(target: &ConnTarget) -> AppResult<Vec<String>> {
     }
 }
 
+fn child(program: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    cmd.kill_on_drop(true);
+    cmd
+}
+
+fn local_command(script: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        // Use the default WSL distribution. Unix parsing and UTF-8 stay inside WSL.
+        let exe =
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+                .join("System32")
+                .join("wsl.exe");
+        let mut cmd = child(exe);
+        cmd.args([
+            "--cd",
+            "~",
+            "--exec",
+            "/usr/bin/env",
+            "-u",
+            "TMUX",
+            "-u",
+            "TMUX_PANE",
+            "/bin/sh",
+            "-c",
+            script,
+        ]);
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = child("/bin/sh");
+        cmd.args(["-c", script])
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE");
+        cmd
+    }
+}
+
 /// `ssh <base_options> [extra] <target_args> -- <remote_command>` as a tokio Command.
 /// stdin/stdout/stderr are NOT configured here; the caller decides.
 pub fn build_command(
@@ -126,7 +176,10 @@ pub fn build_command(
     extra: &[&str],
     remote_command: &str,
 ) -> AppResult<tokio::process::Command> {
-    let mut cmd = tokio::process::Command::new(ssh_program());
+    if matches!(target, ConnTarget::Local) {
+        return Ok(local_command(remote_command));
+    }
+    let mut cmd = child(ssh_program());
     cmd.args(base_options());
     cmd.args(extra);
     cmd.args(target_args(target)?);
@@ -154,7 +207,7 @@ pub fn list_config_hosts(config_path: &Path) -> AppResult<Vec<HostEntry>> {
 
 /// Effective settings via `ssh -G <target_args>` (OpenSSH does all config resolution).
 pub async fn resolve(target: &ConnTarget) -> AppResult<HostDetails> {
-    let mut cmd = tokio::process::Command::new(ssh_program());
+    let mut cmd = child(ssh_program());
     cmd.arg("-G").args(target_args(target)?);
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
     let out = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
@@ -234,7 +287,21 @@ mod tests {
     }
 
     #[test]
+    fn local_transport_keeps_the_script_one_argument() {
+        let body = "tmux -V && printf '%s' \"中文 path\"";
+        let command = local_command(body);
+        let cmd = command.as_std();
+        assert_eq!(cmd.get_args().last().unwrap(), std::ffi::OsStr::new(body));
+        #[cfg(windows)]
+        assert!(Path::new(cmd.get_program()).ends_with("wsl.exe"));
+        #[cfg(not(windows))]
+        assert_eq!(cmd.get_program(), "/bin/sh");
+    }
+
+    #[test]
     fn target_args_validates_every_value() {
+        assert!(base_options().contains(&"StrictHostKeyChecking=yes".to_string()));
+        assert!(base_options().contains(&"ForwardAgent=no".to_string()));
         assert_eq!(
             target_args(&manual("h", Some("bob"), vec![("Port", "22")])).unwrap(),
             ["-l", "bob", "-o", "Port=22", "h"]
