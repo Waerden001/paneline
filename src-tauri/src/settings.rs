@@ -21,6 +21,60 @@ pub struct Settings {
     pub terminal_font: Option<String>,
     /// Terminal font size in points; None = the default (13).
     pub terminal_font_size: Option<u8>,
+    /// Interface language, "zh" or "en" (see lang.rs); None = Chinese.
+    pub language: Option<String>,
+    /// Speech to text for the input line (see voice.rs).
+    pub voice: VoiceSettings,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceSettings {
+    /// "local" (whisper.cpp in the app; the default) or "server".
+    pub engine: Option<String>,
+    /// Local model id (voice::MODELS); None = the recommended one if installed, else any.
+    pub model: Option<String>,
+    /// "zh", "en" or "auto"; None = the interface language.
+    pub language: Option<String>,
+    /// OpenAI-compatible base URL (`http://host:8000/v1`) or the full transcription URL.
+    pub server_url: Option<String>,
+    /// Sent as `Authorization: Bearer …` when not empty.
+    pub server_key: Option<String>,
+    /// The `model` form field; None = "whisper-1".
+    pub server_model: Option<String>,
+    /// Words the recogniser should know how to write (names, technical terms), separated by
+    /// commas or spaces. None = voice::DEFAULT_VOCABULARY.
+    pub vocabulary: Option<String>,
+}
+
+impl VoiceSettings {
+    /// Reject values no UI would send, so the file stays sane.
+    pub fn check(&self) -> Result<(), String> {
+        let one_of = |v: &Option<String>, allowed: &[&str], what: &str| match v.as_deref() {
+            Some(x) if !allowed.contains(&x) => Err(format!("bad voice {what}: {x:?}")),
+            _ => Ok(()),
+        };
+        one_of(&self.engine, &["local", "server"], "engine")?;
+        one_of(&self.language, &["zh", "en", "auto"], "language")?;
+        if let Some(m) = self.model.as_deref()
+            && !crate::voice::MODELS.iter().any(|s| s.id == m)
+        {
+            return Err(format!("unknown speech model: {m:?}"));
+        }
+        for v in [
+            &self.server_url,
+            &self.server_key,
+            &self.server_model,
+            &self.vocabulary,
+        ] {
+            if v.as_deref()
+                .is_some_and(|s| s.len() > 2000 || s.chars().any(char::is_control))
+            {
+                return Err("a voice server setting is too long or has a control character".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Font sizes the UI offers.
@@ -139,6 +193,38 @@ mod tests {
             (Some("jetbrains-mono"), Some(15))
         );
         assert_eq!(s.terminal_theme.as_deref(), Some("one-dark"));
+        assert_eq!(s.language, None);
+        assert_eq!(s.voice, VoiceSettings::default());
+        let v = VoiceSettings {
+            engine: Some("server".into()),
+            server_url: Some("http://gpu:8000/v1".into()),
+            ..Default::default()
+        };
+        assert!(v.check().is_ok());
+        st.update(|s| s.voice = v.clone()).unwrap();
+        assert_eq!(st.get().unwrap().voice, v);
+        for bad in [
+            VoiceSettings {
+                engine: Some("cloud".into()),
+                ..Default::default()
+            },
+            VoiceSettings {
+                language: Some("fr".into()),
+                ..Default::default()
+            },
+            VoiceSettings {
+                model: Some("medium".into()),
+                ..Default::default()
+            },
+            VoiceSettings {
+                server_key: Some("a\nb".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        st.update(|s| s.language = Some("en".into())).unwrap();
+        assert_eq!(st.get().unwrap().language.as_deref(), Some("en"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

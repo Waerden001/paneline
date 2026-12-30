@@ -5,6 +5,7 @@
 import type { CardEvent, Friend } from "$lib/api";
 import { api, events, initBackend } from "$lib/backend";
 import { app, errText } from "./app.svelte";
+import { t } from "$lib/i18n.svelte";
 
 export type ProblemKind =
   | "noRecipient"
@@ -18,7 +19,9 @@ export type ProblemKind =
 /** Why a card wasn't sent (it stays in the outbox and can be sent again). */
 export interface Problem {
   kind: ProblemKind;
-  text: string;
+  /** The reason in both languages (shown with `t`), so it follows a language switch. */
+  zh: string;
+  en: string;
   /** The prompt the recipient is waiting at (`waitingApproval`). */
   excerpt?: string;
 }
@@ -75,7 +78,7 @@ class Outbox {
   /** The forward dialog is open with this content. */
   forward = $state<ForwardDraft | null>(null);
   /** Confirmations of cards just sent ("已发送给 X"), shown for a few seconds. */
-  sent = $state<{ id: number; text: string }[]>([]);
+  sent = $state<{ id: number; zh: string; en: string }[]>([]);
   /** A 全部发送 run is in progress. */
   sendingAll = $state(false);
 
@@ -240,7 +243,7 @@ class Outbox {
     if (!app.appActive)
       api
         .notify(
-          "新的待发送文稿",
+          t("新的待发送文稿", "A new draft to send"),
           `${from?.name ?? e.from} → ${to?.name ?? e.to}`,
         )
         .catch(() => {});
@@ -270,7 +273,7 @@ class Outbox {
 
   /** The name shown as a card's sender. */
   senderName(c: Card): string {
-    return app.friend(c.fromId)?.name ?? c.fromLabel ?? "你";
+    return app.friend(c.fromId)?.name ?? c.fromLabel ?? t("你", "You");
   }
 
   setText(id: string, text: string): void {
@@ -291,14 +294,20 @@ class Outbox {
     if (i >= 0 && !this.cards[i].sending) this.cards.splice(i, 1);
   }
 
-  private fail(c: Card, kind: ProblemKind, text: string, excerpt?: string) {
-    c.problem = { kind, text, excerpt };
+  private fail(
+    c: Card,
+    kind: ProblemKind,
+    zh: string,
+    en: string,
+    excerpt?: string,
+  ) {
+    c.problem = { kind, zh, en, excerpt };
     return false;
   }
 
-  private confirm(text: string): void {
+  private confirm(zh: string, en: string): void {
     const id = this.sentSeq++;
-    this.sent.push({ id, text });
+    this.sent.push({ id, zh, en });
     setTimeout(() => {
       this.sent = this.sent.filter((x) => x.id !== id);
     }, SENT_SHOWN_MS);
@@ -313,12 +322,19 @@ class Outbox {
     const c = this.card(id);
     if (!c || c.sending) return false;
     const to: Friend | undefined = app.friend(c.toId);
-    if (!to) return this.fail(c, "noRecipient", "请选择收件人");
+    if (!to)
+      return this.fail(c, "noRecipient", "请选择收件人", "Choose a recipient");
     // Like the composer: trailing blank lines would land in the recipient's input before Enter.
     const text = c.text.replace(/\s+$/, "");
-    if (!text) return this.fail(c, "empty", "正文是空的");
+    if (!text) return this.fail(c, "empty", "正文是空的", "The text is empty");
     const agent = app.agentOf(to);
-    if (!agent) return this.fail(c, "offline", `${to.name} 离线`);
+    if (!agent)
+      return this.fail(
+        c,
+        "offline",
+        `${to.name} 离线`,
+        `${to.name} is offline`,
+      );
     c.sending = true;
     c.problem = null;
     try {
@@ -334,7 +350,7 @@ class Outbox {
           const i = this.cards.findIndex((x) => x.id === id);
           if (i >= 0) this.cards.splice(i, 1);
           app.touchUsed(to.id, true);
-          this.confirm(`已发送给 ${to.name}`);
+          this.confirm(`已发送给 ${to.name}`, `Sent to ${to.name}`);
           return true;
         }
         case "waitingApproval":
@@ -343,6 +359,7 @@ class Outbox {
             now,
             "waitingApproval",
             `${to.name} 正在等待你的审批，未发送`,
+            `${to.name} is waiting for your approval; not sent`,
             r.excerpt,
           );
         case "shell":
@@ -350,17 +367,19 @@ class Outbox {
             now,
             "shell",
             `${to.name} 的窗口里是 shell（${r.command}），不是 agent，未发送`,
+            `${to.name} is at a shell (${r.command}), not an agent; not sent`,
           );
         case "copyMode":
           return this.fail(
             now,
             "copyMode",
             `${to.name} 处于 tmux 复制模式，未发送`,
+            `${to.name} is in tmux copy mode; not sent`,
           );
       }
       return false;
     } catch (e) {
-      return this.fail(this.card(id) ?? c, "error", errText(e));
+      return this.fail(this.card(id) ?? c, "error", errText(e), errText(e));
     } finally {
       const now = this.card(id);
       if (now) now.sending = false;

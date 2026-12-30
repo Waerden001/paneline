@@ -1,5 +1,6 @@
 <script lang="ts">
   // The small dialogs behind a friend's menu: rename, avatar, remove, end its session.
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import { app } from "$lib/stores/app.svelte";
   import Avatar from "./Avatar.svelte";
@@ -125,25 +126,34 @@
 
   const killMessage = $derived.by(() => {
     const n = agent?.sessions.length ?? 1;
-    let m =
-      "会终止这个 tmux 会话里运行的所有程序（Claude Code / Codex、shell、正在跑的任务），无法撤销。好友也会从列表中移除。";
-    if (n > 1) m += ` 这个 agent 有 ${n} 个同组会话，会一并结束。`;
+    let m = t(
+      "会终止这个 tmux 会话里运行的所有程序（Claude Code / Codex、shell、正在跑的任务），无法撤销。好友也会从列表中移除。",
+      "This terminates everything running in this tmux session (Claude Code / Codex, shells, running jobs) and can’t be undone. The friend is removed from the list too.",
+    );
+    if (n > 1)
+      m += t(
+        ` 这个 agent 有 ${n} 个同组会话，会一并结束。`,
+        ` This agent has ${n} sessions in its group; all of them are ended.`,
+      );
     return m;
   });
 </script>
 
 <Modal
   bind:open={() => is("rename"), closer("rename")}
-  title="修改备注名"
+  title={t("修改备注名", "Rename")}
   width={360}
   onopen={openRename}
 >
   <form id="rename-form" onsubmit={saveName}>
     <label class="field">
       <span>
-        备注名{#if friend && agent}（会话 {agent.key} · {app.hostName(
-            friend.hostId,
-          )}）{/if}
+        {friend && agent
+          ? t(
+              `备注名（会话 ${agent.key} · ${app.hostName(friend.hostId)}）`,
+              `Name (session ${agent.key} · ${app.hostName(friend.hostId)})`,
+            )
+          : t("备注名", "Name")}
       </span>
       <input
         class="input"
@@ -156,12 +166,15 @@
     </label>
   </form>
   <p class="hint">
-    只改 PaneLine 里显示的名字，主机上的 tmux 会话名不变。名字在好友中必须唯一。
+    {t(
+      "只改 PaneLine 里显示的名字，主机上的 tmux 会话名不变。名字在好友中必须唯一。",
+      "This only changes the name shown in PaneLine; the tmux session on the host keeps its name. No two friends can share a name.",
+    )}
   </p>
   {#if nameError}<p class="field-error">{nameError}</p>{/if}
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (app.dialog = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button
       type="submit"
@@ -169,14 +182,14 @@
       class="btn primary"
       disabled={busy || !name.trim()}
     >
-      保存
+      {t("保存", "Save")}
     </button>
   {/snippet}
 </Modal>
 
 <Modal
   bind:open={() => is("avatar"), closer("avatar")}
-  title="设置头像"
+  title={t("设置头像", "Set avatar")}
   width={372}
   onopen={openAvatar}
 >
@@ -187,11 +200,13 @@
       size={44}
     />
     <label class="field grow">
-      <span>输入一个表情，或从下面选</span>
+      <span>
+        {t("输入一个表情，或从下面选", "Type an emoji, or pick one below")}
+      </span>
       <input
         class="input"
         bind:value={emoji}
-        placeholder="留空 = 名字缩写"
+        placeholder={t("留空 = 名字缩写", "Empty = initials")}
         autocomplete="off"
         onkeydown={(e) => {
           if (e.key === "Enter" && !e.isComposing) {
@@ -202,7 +217,7 @@
       />
     </label>
   </div>
-  <div class="emojis" role="listbox" aria-label="表情">
+  <div class="emojis" role="listbox" aria-label={t("表情", "Emoji")}>
     {#each EMOJIS as em (em)}
       <button
         type="button"
@@ -218,33 +233,42 @@
   </div>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => saveAvatar("")}>
-      恢复默认
+      {t("恢复默认", "Use initials")}
     </button>
     <span class="spacer"></span>
     <button type="button" class="btn" onclick={() => (app.dialog = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button type="button" class="btn primary" onclick={() => saveAvatar(emoji)}>
-      保存
+      {t("保存", "Save")}
     </button>
   {/snippet}
 </Modal>
 
 <ConfirmDialog
   bind:open={() => is("remove"), closer("remove")}
-  title={`删除好友 “${friend?.name ?? ""}”？`}
-  message="只是从好友列表（和所有群组）中移除。主机上的 tmux 会话和里面的程序照常运行，之后可以从“添加已有会话”再加回来。"
-  confirmLabel="删除好友"
-  cancelLabel="取消"
+  title={t(
+    `删除好友 “${friend?.name ?? ""}”？`,
+    `Remove “${friend?.name ?? ""}” from your friends?`,
+  )}
+  message={t(
+    "只是从好友列表（和所有群组）中移除。主机上的 tmux 会话和里面的程序照常运行，之后可以从“添加已有会话”再加回来。",
+    "It is only taken off the friend list (and out of every group). Its tmux session and the programs in it keep running, and you can add it back from “Add existing sessions”.",
+  )}
+  confirmLabel={t("删除好友", "Remove friend")}
+  cancelLabel={t("取消", "Cancel")}
   onconfirm={() => friend && void app.removeFriend(friend.id)}
 />
 
 <ConfirmDialog
   bind:open={() => is("kill"), closer("kill")}
-  title={`结束 “${friend?.name ?? ""}” 的会话？`}
+  title={t(
+    `结束 “${friend?.name ?? ""}” 的会话？`,
+    `End “${friend?.name ?? ""}”’s session?`,
+  )}
   message={killMessage}
-  confirmLabel="结束会话"
-  cancelLabel="取消"
+  confirmLabel={t("结束会话", "End session")}
+  cancelLabel={t("取消", "Cancel")}
   destructive
   onconfirm={() => friend && void app.killFriend(friend.id)}
 />
@@ -254,7 +278,6 @@
     display: flex;
     align-items: flex-end;
     gap: 12px;
-    --avatar-ring: var(--surface);
   }
   .grow {
     flex: 1;

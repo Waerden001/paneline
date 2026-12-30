@@ -1,3 +1,6 @@
+/* The colours below are the default (light) preset's and only matter until the store has
+   loaded the settings: `applyChrome` (themes.ts) then sets every one of them from the selected
+   preset, so the whole window follows it. */
 :root {
   --font: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --mono: "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace;
@@ -22,9 +25,30 @@
   --accent-soft: rgba(37, 99, 235, 0.1);
   --focus-ring: rgba(37, 99, 235, 0.45);
 
+  --on-accent: #ffffff;
+
   --green: #22a559;
   --amber: #e0a106;
   --red: #d93a3a;
+  --red-strong: #c22f2f;
+  --on-red: #ffffff;
+
+  /* Tinted banners: warnings, errors, confirmations. */
+  --warn-bg: #fdf8ea;
+  --warn-border: #f0e3bd;
+  --warn-text: #6f5200;
+  --err-bg: #fdf2f2;
+  --err-border: #f2d5d5;
+  --err-text: #a32626;
+  --ok-bg: #eef8f1;
+  --ok-border: #bfe3cc;
+  --ok-text: #17633a;
+
+  /* Menus, dialogs and popovers; their shadow; the veil behind a dialog; a hover on any tint. */
+  --float-bg: #ffffff;
+  --shadow-color: rgba(15, 18, 25, 0.16);
+  --overlay: rgba(20, 22, 28, 0.28);
+  --hover-veil: rgba(0, 0, 0, 0.06);
 
   --radius: 8px;
 
@@ -97,9 +121,10 @@ button {
 .btn.primary {
   border-color: var(--accent);
   background: var(--accent);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn.primary:hover:not(:disabled) {
+  border-color: var(--accent-strong);
   background: var(--accent-strong);
 }
 .btn:focus-visible {

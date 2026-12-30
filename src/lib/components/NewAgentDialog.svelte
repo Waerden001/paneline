@@ -1,6 +1,7 @@
 <script lang="ts">
-  // "新建好友": a new tmux session on a host, started in a directory with an agent launched in
+  // New friend ("新建好友"): a new tmux session on a host, started in a directory with an agent launched in
   // it. Once the host reports it, it becomes a friend and its chat opens.
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import {
     app,
@@ -13,12 +14,12 @@
   const isOpen = () => app.dialog?.kind === "newAgent";
 
   type Launch = "claude" | "codex" | "shell" | "custom";
-  const LAUNCHES: { id: Launch; label: string }[] = [
+  const LAUNCHES = $derived<{ id: Launch; label: string }[]>([
     { id: "claude", label: "claude" },
     { id: "codex", label: "codex" },
-    { id: "shell", label: "仅 shell" },
-    { id: "custom", label: "自定义" },
-  ];
+    { id: "shell", label: t("仅 shell", "Shell only") },
+    { id: "custom", label: t("自定义", "Custom") },
+  ]);
 
   let name = $state("");
   let hostId = $state("");
@@ -42,12 +43,25 @@
     const n = name.trim();
     if (!n) return null;
     if (!SESSION_RE.test(n) || n.startsWith("-") || n.length > 64)
-      return "名字只能包含字母、数字、“-”、“_”、“.”，不超过 64 个字符，且不以“-”开头。";
-    if (n === LINK_SESSION) return "这个名字留给 PaneLine 自己使用。";
+      return t(
+        "名字只能包含字母、数字、“-”、“_”、“.”，不超过 64 个字符，且不以“-”开头。",
+        "A name may only use letters, digits, “-”, “_” and “.”, at most 64 characters, and can’t start with “-”.",
+      );
+    if (n === LINK_SESSION)
+      return t(
+        "这个名字留给 PaneLine 自己使用。",
+        "PaneLine keeps this name for itself.",
+      );
     if (app.book.friends.some((f) => f.name.toLowerCase() === n.toLowerCase()))
-      return `已经有名为 “${n}” 的好友。`;
+      return t(
+        `已经有名为 “${n}” 的好友。`,
+        `A friend is already named “${n}”.`,
+      );
     if (app.agentsOn(hostId).some((a) => a.key === n || a.sessions.includes(n)))
-      return `这台主机上已经有会话 “${n}”（可在“添加已有会话”里加为好友）。`;
+      return t(
+        `这台主机上已经有会话 “${n}”（可在“添加已有会话”里加为好友）。`,
+        `This host already has a session “${n}” (you can add it under “Add existing sessions”).`,
+      );
     return null;
   });
   const command = $derived(
@@ -109,18 +123,18 @@
       if (!v && isOpen()) app.dialog = null;
     }
   }
-  title="新建好友"
+  title={t("新建好友", "New friend")}
   width={480}
   onopen={reset}
 >
   <form id="new-agent" class="form" onsubmit={create}>
     <label class="field">
-      <span>名字</span>
+      <span>{t("名字", "Name")}</span>
       <input
         class="input mono"
         bind:this={nameInput}
         bind:value={name}
-        placeholder="例如 homepage"
+        placeholder={t("例如 homepage", "e.g. homepage")}
         spellcheck="false"
         autocomplete="off"
         aria-invalid={!!nameError}
@@ -129,13 +143,15 @@
     {#if nameError}<p class="field-error">{nameError}</p>{/if}
 
     <label class="field">
-      <span>主机</span>
+      <span>{t("主机", "Host")}</span>
       <select
         class="input"
         bind:value={hostId}
         onchange={() => hostId && app.watchHost(hostId)}
       >
-        {#if !hostId}<option value="">选择主机…</option>{/if}
+        {#if !hostId}<option value="">
+            {t("选择主机…", "Choose a host…")}
+          </option>{/if}
         {#each hosts as h (h.id)}
           <option value={h.id}>{h.name}</option>
         {/each}
@@ -144,20 +160,24 @@
     {#if hostId && !linked}
       {#if link?.status === "error"}
         <p class="field-error">
-          无法连接这台主机：{link.message ?? "未知错误"}
+          {t("无法连接这台主机：", "Can’t reach this host: ")}{link.message ??
+            t("未知错误", "unknown error")}
         </p>
       {:else}
-        <p class="hint">正在连接这台主机…</p>
+        <p class="hint">{t("正在连接这台主机…", "Connecting to this host…")}</p>
       {/if}
     {/if}
 
     <label class="field">
-      <span>工作目录</span>
+      <span>{t("工作目录", "Working directory")}</span>
       <input
         class="input mono"
         bind:value={cwd}
         list="new-agent-dirs"
-        placeholder="~/project 或 /绝对路径；留空为主目录"
+        placeholder={t(
+          "~/project 或 /绝对路径；留空为主目录",
+          "~/project or /an/absolute/path; empty = home directory",
+        )}
         spellcheck="false"
         autocomplete="off"
       />
@@ -167,7 +187,7 @@
     </label>
 
     <div class="field">
-      <span id="launch-label">启动命令</span>
+      <span id="launch-label">{t("启动命令", "Launch command")}</span>
       <div class="seg" role="radiogroup" aria-labelledby="launch-label">
         {#each LAUNCHES as l (l.id)}
           <button
@@ -185,24 +205,33 @@
         <input
           class="input mono"
           bind:value={custom}
-          placeholder="例如 claude --model opus"
-          aria-label="自定义启动命令"
+          placeholder={t(
+            "例如 claude --model opus",
+            "e.g. claude --model opus",
+          )}
+          aria-label={t("自定义启动命令", "Custom launch command")}
           spellcheck="false"
           autocomplete="off"
         />
       {/if}
       <p class="hint">
         {launch === "shell"
-          ? "只打开一个 shell，之后自己在里面启动程序。"
-          : "会话先打开一个 shell，再把这条命令输入进去并回车。"}
+          ? t(
+              "只打开一个 shell，之后自己在里面启动程序。",
+              "Just a shell; start whatever you like in it yourself.",
+            )
+          : t(
+              "会话先打开一个 shell，再把这条命令输入进去并回车。",
+              "The session opens a shell, then this command is typed into it and entered.",
+            )}
       </p>
     </div>
 
     {#if app.book.groups.length > 0}
       <label class="field">
-        <span>群组（可选）</span>
+        <span>{t("群组（可选）", "Group (optional)")}</span>
         <select class="input" bind:value={groupId}>
-          <option value="">不加入群组</option>
+          <option value="">{t("不加入群组", "No group")}</option>
           {#each app.book.groups as g (g.id)}
             <option value={g.id}>{g.name}</option>
           {/each}
@@ -215,7 +244,7 @@
 
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (app.dialog = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button
       type="submit"
@@ -223,7 +252,7 @@
       class="btn primary"
       disabled={!valid || busy}
     >
-      {busy ? "正在创建…" : "创建并打开"}
+      {busy ? t("正在创建…", "Creating…") : t("创建并打开", "Create and open")}
     </button>
   {/snippet}
 </Modal>

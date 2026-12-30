@@ -1,14 +1,15 @@
 <script lang="ts">
   // Modal confirmation for actions with consequences beyond the clicked item (e.g. ending a
   // tmux session). Cancel is the default button, as on macOS for destructive actions.
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
 
   let {
     open = $bindable(false),
     title,
     message,
-    confirmLabel = "OK",
-    cancelLabel = "Cancel",
+    confirmLabel,
+    cancelLabel,
     destructive = false,
     onconfirm,
     onclose,
@@ -61,7 +62,7 @@
         bind:this={cancelBtn}
         onclick={() => (open = false)}
       >
-        {cancelLabel}
+        {cancelLabel ?? t("取消", "Cancel")}
       </button>
       <button
         type="button"
@@ -69,7 +70,7 @@
         class:danger={destructive}
         onclick={confirm}
       >
-        {confirmLabel}
+        {confirmLabel ?? t("好", "OK")}
       </button>
     </div>
   </div>
@@ -81,12 +82,12 @@
     border: 1px solid var(--border-strong);
     border-radius: 12px;
     width: min(380px, calc(100vw - 48px));
-    background: var(--surface);
+    background: var(--float-bg);
     color: var(--text-1);
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+    box-shadow: 0 12px 32px var(--shadow-color);
   }
   dialog::backdrop {
-    background: rgba(15, 23, 42, 0.18);
+    background: var(--overlay);
   }
   .panel {
     display: flex;
@@ -113,8 +114,10 @@
   .btn.danger {
     border-color: var(--red);
     background: var(--red);
+    color: var(--on-red);
   }
   .btn.danger:hover:not(:disabled) {
-    background: #c22f2f;
+    border-color: var(--red-strong);
+    background: var(--red-strong);
   }
 </style>

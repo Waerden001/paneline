@@ -1,12 +1,13 @@
 <script lang="ts">
   // A small inline confirm: first click arms, second click confirms (no native dialogs, which
   // the macOS webview doesn't reliably provide). Disarms on blur / Escape / after a few seconds.
+  import { t } from "$lib/i18n.svelte";
   import type { Snippet } from "svelte";
 
   let {
     onconfirm,
     title,
-    confirmLabel = "Confirm?",
+    confirmLabel,
     class: cls = "",
     children,
   }: {
@@ -39,7 +40,7 @@
   class="confirm {cls}"
   class:armed
   {title}
-  aria-label={armed ? confirmLabel : title}
+  aria-label={armed ? (confirmLabel ?? t("确认？", "Confirm?")) : title}
   onclick={click}
   ondblclick={(e) => e.stopPropagation()}
   onblur={() => (armed = false)}
@@ -47,7 +48,8 @@
     if (e.key === "Escape") armed = false;
   }}
 >
-  {#if armed}{confirmLabel}{:else}{@render children()}{/if}
+  {#if armed}{confirmLabel ??
+      t("确认？", "Confirm?")}{:else}{@render children()}{/if}
 </button>
 
 <style>
@@ -69,7 +71,7 @@
   .armed,
   .armed:hover {
     background: var(--red);
-    color: white;
+    color: var(--on-red);
     font-weight: 500;
   }
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { shortcut } from "$lib/platform";
   import { tick } from "svelte";
   import type { WindowInfo } from "$lib/api";
@@ -109,7 +110,7 @@
       class:fade-l={fadeL}
       class:fade-r={fadeR}
       role="tablist"
-      aria-label="tmux windows"
+      aria-label={t("tmux 窗口", "tmux windows")}
       tabindex="-1"
       bind:this={scroller}
       onscroll={updateFades}
@@ -145,7 +146,7 @@
               bind:value={renameValue}
               spellcheck="false"
               autocomplete="off"
-              aria-label="Window name"
+              aria-label={t("窗口名", "Window name")}
               onclick={(e) => e.stopPropagation()}
               onblur={commitRename}
               onkeydown={(e) => {
@@ -164,8 +165,12 @@
             {@const a = app.windowAttention(conn, w.id)}
             <span
               class="att {a}"
-              title={a === "bell" ? "Needs your attention" : "New output"}
-              aria-label={a === "bell" ? "Needs your attention" : "New output"}
+              title={a === "bell"
+                ? t("在等你", "Needs your attention")
+                : t("有新输出", "New output")}
+              aria-label={a === "bell"
+                ? t("在等你", "Needs your attention")
+                : t("有新输出", "New output")}
             ></span>
           {/if}
           {#if canAct}
@@ -173,8 +178,11 @@
               <button
                 type="button"
                 class="close"
-                title="Close window (ends the session)"
-                aria-label="Close window"
+                title={t(
+                  "关闭窗口（会结束这个会话）",
+                  "Close window (ends the session)",
+                )}
+                aria-label={t("关闭窗口", "Close window")}
                 onclick={(e) => {
                   e.stopPropagation();
                   endingWindow = w;
@@ -187,8 +195,11 @@
             {:else}
               <ConfirmButton
                 class="close"
-                title="Close window (kills its panes)"
-                confirmLabel="Close?"
+                title={t(
+                  "关闭窗口（会终止里面的程序）",
+                  "Close window (stops the programs in it)",
+                )}
+                confirmLabel={t("关闭？", "Close?")}
                 onconfirm={() => kill(w)}
               >
                 ✕
@@ -201,8 +212,8 @@
     <button
       type="button"
       class="new"
-      title={`New window (${shortcut("T")})`}
-      aria-label="New window"
+      title={`${t("新建窗口", "New window")} (${shortcut("T")})`}
+      aria-label={t("新建窗口", "New window")}
       disabled={!canAct}
       onmousedown={(e) => e.preventDefault()}
       onclick={() => app.newWindow()}
@@ -212,7 +223,7 @@
   {/if}
 
   {#if win && win.panes.length > 1}
-    <div class="panes" role="tablist" aria-label="Panes">
+    <div class="panes" role="tablist" aria-label={t("窗格", "Panes")}>
       {#each win.panes as p (p.id)}
         <button
           type="button"
@@ -237,9 +248,12 @@
 
 <ConfirmDialog
   bind:open={confirmOpen}
-  title="End this session?"
-  message={`“${endingWindow?.name ?? ""}” is the last window of session “${conn.sessionName}”. Closing it stops its programs and ends the session; PaneLine then reconnects to a new, empty session.`}
-  confirmLabel="End session"
+  title={t("结束这个会话？", "End this session?")}
+  message={t(
+    `“${endingWindow?.name ?? ""}” 是会话 “${conn.sessionName}” 的最后一个窗口。关闭它会终止里面的程序并结束这个会话。`,
+    `“${endingWindow?.name ?? ""}” is the last window of session “${conn.sessionName}”. Closing it stops its programs and ends the session.`,
+  )}
+  confirmLabel={t("结束会话", "End session")}
   destructive
   onconfirm={() => {
     if (endingWindow) kill(endingWindow);
@@ -326,8 +340,8 @@
     opacity: 0.7;
   }
   .att.bell {
-    background: #f08c00;
-    box-shadow: 0 0 0 2px color-mix(in srgb, #f08c00 25%, transparent);
+    background: var(--amber);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--amber) 25%, transparent);
   }
   .tab {
     display: flex;
@@ -390,7 +404,7 @@
     cursor: default;
   }
   .tab :global(.close:hover) {
-    background: rgba(0, 0, 0, 0.07);
+    background: var(--hover-veil);
     color: var(--text-1);
   }
   .tab:hover :global(.close),
@@ -406,7 +420,7 @@
   .tab :global(.close.armed),
   .tab :global(.close.armed:hover) {
     background: var(--red);
-    color: #fff;
+    color: var(--on-red);
     font-weight: 500;
     padding: 0 6px;
   }

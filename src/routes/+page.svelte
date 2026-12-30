@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { isMac, isMod, shortcut, shortcutKey } from "$lib/platform";
   import { onMount } from "svelte";
   import { activeWindow, app } from "$lib/stores/app.svelte";
@@ -110,7 +111,7 @@
         <span class="icon" aria-hidden="true">!</span>
         <span class="msg"><ErrorView inline text={app.notice} /></span>
         <button type="button" class="link" onclick={() => (app.notice = null)}>
-          关闭
+          {t("关闭", "Dismiss")}
         </button>
       </div>
     {/if}
@@ -129,7 +130,12 @@
             <div class="banner warn" role="status">
               <span class="spin" aria-hidden="true"></span>
               <div class="text">
-                <span class="title">正在重新连接 {friend.name}…</span>
+                <span class="title">
+                  {t(
+                    `正在重新连接 ${friend.name}…`,
+                    `Reconnecting to ${friend.name}…`,
+                  )}
+                </span>
                 {#if shown.message}<span class="msg">
                     <ErrorView inline text={shown.message} />
                   </span>{/if}
@@ -139,14 +145,19 @@
                 class="link"
                 onclick={() => app.close(shown.uid)}
               >
-                断开
+                {t("断开", "Disconnect")}
               </button>
             </div>
           {:else if shown.status === "disconnected"}
             <div class="banner" role="status">
               <span class="icon" aria-hidden="true">–</span>
               <div class="text">
-                <span class="title">与 {friend.name} 的连接已断开</span>
+                <span class="title">
+                  {t(
+                    `与 ${friend.name} 的连接已断开`,
+                    `Disconnected from ${friend.name}`,
+                  )}
+                </span>
                 {#if shown.message}<span class="msg">
                     <ErrorView inline text={shown.message} />
                   </span>{/if}
@@ -156,14 +167,14 @@
                 class="link"
                 onclick={() => app.reconnect(shown.uid)}
               >
-                重新连接
+                {t("重新连接", "Reconnect")}
               </button>
               <button
                 type="button"
                 class="link"
                 onclick={() => app.close(shown.uid)}
               >
-                关闭
+                {t("关闭", "Close")}
               </button>
             </div>
           {/if}
@@ -182,10 +193,12 @@
       <div class="empty">
         <div class="empty-mark" aria-hidden="true">&gt;_</div>
         {#if app.bookLoaded && app.book.friends.length === 0}
-          <h1>添加第一个好友</h1>
+          <h1>{t("添加第一个好友", "Add your first friend")}</h1>
           <p>
-            好友就是各台主机上 tmux 会话里的
-            agent。把已有的会话加进来，或新建一个，然后像聊天一样和它们说话。
+            {t(
+              "好友就是各台主机上 tmux 会话里的 agent。把已有的会话加进来，或新建一个，然后像聊天一样和它们说话。",
+              "Friends are the agents in tmux sessions on your hosts. Add sessions that already exist, or start a new one, then talk to them as in a chat.",
+            )}
           </p>
           <div class="empty-actions">
             <button
@@ -193,24 +206,26 @@
               class="btn primary"
               onclick={() => (app.dialog = { kind: "addFriends" })}
             >
-              添加已有会话…
+              {t("添加已有会话…", "Add existing sessions…")}
             </button>
             <button
               type="button"
               class="btn"
               onclick={() => (app.dialog = { kind: "newAgent" })}
             >
-              新建好友… <kbd>{shortcut("N")}</kbd>
+              {t("新建好友…", "New friend…")} <kbd>{shortcut("N")}</kbd>
             </button>
           </div>
         {:else}
-          <h1>选择一个好友开始聊天</h1>
+          <h1>
+            {t("选择一个好友开始聊天", "Pick a friend to start chatting")}
+          </h1>
           <p>
-            左边是你的好友。<kbd class="inline">{shortcut("K")}</kbd> 搜索，<kbd
-              class="inline"
-            >
-              {shortcut("N")}
-            </kbd> 新建。
+            {t("左边是你的好友。", "Your friends are on the left.")}
+            <kbd class="inline">{shortcut("K")}</kbd>
+            {t("搜索，", "searches,")}
+            <kbd class="inline">{shortcut("N")}</kbd>
+            {t("新建。", "starts a new one.")}
           </p>
         {/if}
       </div>
@@ -264,14 +279,14 @@
     flex: none;
   }
   .banner.warn {
-    background: #fdf8ea;
-    border-bottom-color: #f0e3bd;
-    color: #6f5200;
+    background: var(--warn-bg);
+    border-bottom-color: var(--warn-border);
+    color: var(--warn-text);
   }
   .banner.err {
-    background: #fdf2f2;
-    border-bottom-color: #f2d5d5;
-    color: #a32626;
+    background: var(--err-bg);
+    border-bottom-color: var(--err-border);
+    color: var(--err-text);
   }
   .text {
     flex: 1;
@@ -312,11 +327,11 @@
   }
   .banner.err .icon {
     background: var(--red);
-    color: #fff;
+    color: var(--on-red);
   }
   .banner:not(.err) .icon {
     background: var(--grey-400);
-    color: #fff;
+    color: var(--surface);
   }
   .link {
     flex: none;
@@ -331,7 +346,7 @@
     cursor: default;
   }
   .link:hover {
-    background: rgba(0, 0, 0, 0.06);
+    background: var(--hover-veil);
   }
   .link:focus-visible {
     outline: 2px solid var(--focus-ring);

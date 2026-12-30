@@ -1,15 +1,6 @@
 // Pure helpers for showing friends (agents): avatar initials and colour, the subtitle taken
-// from the pane title, short paths and times. No state, no I/O.
-
-/** Which agent program runs in the pane, for the avatar's corner badge. */
-export type AgentKind = "claude" | "codex" | null;
-
-export function agentKind(command: string): AgentKind {
-  const c = command.toLowerCase();
-  if (c.includes("claude")) return "claude";
-  if (c.includes("codex")) return "codex";
-  return null;
-}
+// from the pane title, short paths and times. No state of its own, no I/O.
+import { t as tr } from "$lib/i18n.svelte";
 
 const SHELLS = new Set(["bash", "zsh", "sh", "fish", "dash", "ksh", "tcsh"]);
 export const isShell = (command: string) => SHELLS.has(command.toLowerCase());
@@ -111,7 +102,7 @@ export function agentSubtitle(a: {
   return t || shortPath(a.cwd) || a.command;
 }
 
-/** `HH:mm` today, `昨天`, else `M/D` (and the year when it isn't this one). */
+/** `HH:mm` today, "yesterday", else `M/D` (and the year when it isn't this one). */
 export function fmtWhen(unix: number, nowMs: number = Date.now()): string {
   if (!unix) return "";
   const d = new Date(unix * 1000);
@@ -121,7 +112,7 @@ export function fmtWhen(unix: number, nowMs: number = Date.now()): string {
   const diff = Math.round((day(now) - day(d)) / 86400000);
   if (diff <= 0)
     return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-  if (diff === 1) return "昨天";
+  if (diff === 1) return tr("昨天", "Yesterday");
   const md = `${d.getMonth() + 1}/${d.getDate()}`;
   return d.getFullYear() === now.getFullYear()
     ? md

@@ -24,7 +24,7 @@ pub async fn list_hosts(state: State<'_, AppState>) -> AppResult<Vec<HostEntry>>
     #[cfg(unix)]
     out.push(HostEntry {
         id: LOCAL_HOST_ID.into(),
-        name: "本机".into(),
+        name: crate::lang::tr("本机", "This computer").into(),
         source: HostSource::Local,
         target: ConnTarget::Local { tmux_socket: None },
     });
@@ -418,4 +418,23 @@ pub async fn install_cli(target: ConnTarget) -> AppResult<()> {
 #[tauri::command]
 pub async fn cli_installed(target: ConnTarget) -> AppResult<bool> {
     crate::files::cli_installed(&target).await
+}
+
+/// Interface language: "zh", "en", or None for the default (Chinese). The backend's own texts
+/// (validation errors, the tray menu, the local host's name) follow it. Returns the settings.
+#[tauri::command]
+pub fn set_language(
+    state: State<'_, AppState>,
+    tray: State<'_, crate::tray::Tray>,
+    language: Option<String>,
+) -> AppResult<crate::settings::Settings> {
+    if let Some(l) = language.as_ref().filter(|l| !crate::lang::valid(l)) {
+        return Err(crate::error::AppError::Invalid(format!(
+            "bad language: {l:?}"
+        )));
+    }
+    let s = state.settings.update(|s| s.language = language)?;
+    crate::lang::set(s.language.as_deref());
+    tray.relabel();
+    Ok(s)
 }

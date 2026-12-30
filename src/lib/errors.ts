@@ -1,6 +1,7 @@
 // Turns ssh / backend error text into a one-line, human summary plus cleaned-up details.
-// Pure functions: no store or DOM access (unit-testable, used by ErrorView).
+// No store or DOM access (used by ErrorView); the summaries follow the interface language.
 import type { ConnTarget } from "./api";
+import { t } from "./i18n.svelte";
 
 export type ErrorKind =
   | "empty"
@@ -70,7 +71,10 @@ export function explainError(
   if (!raw)
     return {
       kind: "empty",
-      summary: "ssh exited without an error message.",
+      summary: t(
+        "ssh 退出了，但没有给出错误信息。",
+        "ssh exited without an error message.",
+      ),
       details: "",
     };
   const details = stripScripts(raw);
@@ -86,31 +90,49 @@ export function explainError(
     return { kind: "paneline", summary: lines[own].trim(), details: rest };
   }
   if (NO_COMMANDS.test(raw)) {
-    const summary =
-      "This host doesn’t run commands — it may be a git-only SSH server.";
+    const summary = t(
+      "这台主机不执行命令，可能是只提供 git 的 SSH 服务器。",
+      "This host doesn’t run commands; it may be a git-only SSH server.",
+    );
     return {
       kind: "noCommands",
-      summary: opts.canHide ? `${summary} Hide it from the list?` : summary,
+      summary: opts.canHide
+        ? summary + t("要把它从列表里隐藏吗？", " Hide it from the list?")
+        : summary,
       details,
     };
   }
   if (/Permission denied \(publickey/i.test(raw))
     return {
       kind: "auth",
-      summary: `ssh couldn’t authenticate (no accepted key). Check that \`${sshCommand(opts.target)}\` works in your terminal.`,
+      summary: t(
+        `ssh 认证失败（没有被接受的密钥）。请先确认在终端里 \`${sshCommand(opts.target)}\` 能连上。`,
+        `ssh couldn’t authenticate (no accepted key). Check that \`${sshCommand(opts.target)}\` works in your terminal.`,
+      ),
       details,
     };
   if (/Could not resolve hostname/i.test(raw))
-    return { kind: "dns", summary: "Host name not found.", details };
+    return {
+      kind: "dns",
+      summary: t("找不到这个主机名。", "Host name not found."),
+      details,
+    };
   if (/Connection refused/i.test(raw))
     return {
       kind: "refused",
-      summary: "The host refused the connection (is sshd running?).",
+      summary: t(
+        "主机拒绝了连接（sshd 在运行吗？）。",
+        "The host refused the connection (is sshd running?).",
+      ),
       details,
     };
   if (/timed out/i.test(raw))
-    return { kind: "timeout", summary: "No response from the host.", details };
-  return { kind: "unknown", summary: "ssh failed", details };
+    return {
+      kind: "timeout",
+      summary: t("主机没有响应。", "No response from the host."),
+      details,
+    };
+  return { kind: "unknown", summary: t("ssh 失败", "ssh failed"), details };
 }
 
 /** Split a summary into text and `code` segments (odd indexes are code). */

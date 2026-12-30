@@ -1,7 +1,8 @@
 <script lang="ts">
-  // "转发": take text from a friend's chat (a terminal selection, typed text, or a draft file
+  // Forward ("转发"): take text from a friend's chat (a terminal selection, typed text, or a draft file
   // read from its host) and choose who gets it. The result is one card per recipient in the
   // outbox; nothing is sent from here.
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import { api } from "$lib/backend";
   import { app, errText } from "$lib/stores/app.svelte";
@@ -100,21 +101,29 @@
       if (!v && isOpen()) outbox.forward = null;
     }
   }
-  title={from ? `转发 · 来自 ${from.name}` : "转发"}
+  title={from
+    ? t(`转发 · 来自 ${from.name}`, `Forward from ${from.name}`)
+    : t("转发", "Forward")}
   width={600}
   onopen={reset}
 >
   <form class="file" onsubmit={read}>
     <label class="field grow">
       <span>
-        从文稿读取{#if fromAgent}（相对 {shortPath(
-            fromAgent.cwd,
-          )}，或绝对路径、~/…）{/if}
+        {fromAgent
+          ? t(
+              `从文稿读取（相对 ${shortPath(fromAgent.cwd)}，或绝对路径、~/…）`,
+              `Read a draft file (relative to ${shortPath(fromAgent.cwd)}, or an absolute path, or ~/…)`,
+            )
+          : t("从文稿读取", "Read a draft file")}
       </span>
       <input
         class="input mono"
         bind:value={path}
-        placeholder="例如 drafts/builder-release-checklist.md"
+        placeholder={t(
+          "例如 drafts/builder-release-checklist.md",
+          "e.g. drafts/builder-release-checklist.md",
+        )}
         spellcheck="false"
         autocomplete="off"
         disabled={!fromAgent}
@@ -125,36 +134,47 @@
       class="btn"
       disabled={!path.trim() || reading || !fromAgent}
     >
-      {reading ? "读取中…" : "读取"}
+      {reading ? t("读取中…", "Reading…") : t("读取", "Read")}
     </button>
   </form>
   {#if !fromAgent}
     <p class="hint">
-      {from?.name ?? "这位好友"} 离线，暂时不能从它的主机读取文件。
+      {t(
+        `${from?.name ?? "这位好友"} 离线，暂时不能从它的主机读取文件。`,
+        `${from?.name ?? "This friend"} is offline, so files on its host can’t be read right now.`,
+      )}
     </p>
   {/if}
   {#if readError}<p class="field-error">{readError}</p>{/if}
 
   <label class="field">
-    <span>正文（可编辑；发出去的就是这里的内容）</span>
+    <span>
+      {t(
+        "正文（可编辑；发出去的就是这里的内容）",
+        "Text (editable; what is here is what gets sent)",
+      )}
+    </span>
     <textarea
       class="input mono body"
       bind:this={textEl}
       bind:value={text}
       rows="9"
-      placeholder="在聊天里选中文字后点“转发”，或在上面读取一份文稿，或直接输入。"
+      placeholder={t(
+        "在聊天里选中文字后点“转发”，或在上面读取一份文稿，或直接输入。",
+        "Select text in the chat and press Forward, read a draft file above, or type here.",
+      )}
       spellcheck="false"
       autocomplete="off"></textarea>
   </label>
   {#if source}
     <p class="source">
-      <span class="label">来源</span>
+      <span class="label">{t("来源", "From file")}</span>
       <span class="mono path" title={source}>{tailPath(source)}</span>
       <button
         type="button"
         class="clear"
-        title="不再标注来源"
-        aria-label="不再标注来源"
+        title={t("不再标注来源", "Forget the file")}
+        aria-label={t("不再标注来源", "Forget the file")}
         onclick={() => (source = null)}
       >
         ✕
@@ -164,12 +184,16 @@
 
   <div class="field">
     <div class="to-head">
-      <span>收件人{chosen.length ? `（${chosen.length}）` : ""}</span>
+      <span>
+        {t("收件人", "Recipients")}{chosen.length
+          ? t(`（${chosen.length}）`, ` (${chosen.length})`)
+          : ""}
+      </span>
       <input
         class="input small"
         type="text"
-        placeholder="筛选好友"
-        aria-label="筛选好友"
+        placeholder={t("筛选好友", "Filter friends")}
+        aria-label={t("筛选好友", "Filter friends")}
         spellcheck="false"
         autocomplete="off"
         bind:value={filter}
@@ -177,7 +201,12 @@
     </div>
     {#if candidates.length === 0}
       <p class="hint">
-        {q ? "没有匹配的好友。" : "还没有其他好友可以转发。"}
+        {q
+          ? t("没有匹配的好友。", "No friend matches.")
+          : t(
+              "还没有其他好友可以转发。",
+              "There is no other friend to forward to yet.",
+            )}
       </p>
     {:else}
       <ul>
@@ -189,15 +218,14 @@
               <Avatar
                 name={f.name}
                 emoji={f.avatar}
-                command={app.agentOf(f)?.command ?? ""}
                 size={26}
                 dim={st === "offline"}
               />
               <span class="name">{f.name}</span>
               {#if st === "offline"}
-                <span class="state">离线</span>
+                <span class="state">{t("离线", "Offline")}</span>
               {:else if st === "working"}
-                <span class="state busy">工作中</span>
+                <span class="state busy">{t("工作中", "Working")}</span>
               {/if}
               <span class="host">{app.hostName(f.hostId)}</span>
             </label>
@@ -208,13 +236,23 @@
   </div>
 
   {#snippet footer()}
-    <span class="note">加入待发送后，逐张确认才会发出。</span>
+    <span class="note">
+      {t(
+        "加入待发送后，逐张确认才会发出。",
+        "Cards go to To send; each is sent only when you confirm it.",
+      )}
+    </span>
     <span class="spacer"></span>
     <button type="button" class="btn" onclick={() => (outbox.forward = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button type="button" class="btn primary" disabled={!valid} onclick={add}>
-      {chosen.length > 1 ? `加入待发送（${chosen.length} 张）` : "加入待发送"}
+      {chosen.length > 1
+        ? t(
+            `加入待发送（${chosen.length} 张）`,
+            `Add to To send (${chosen.length} cards)`,
+          )
+        : t("加入待发送", "Add to To send")}
     </button>
   {/snippet}
 </Modal>
@@ -292,7 +330,6 @@
     overflow-y: auto;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    --avatar-ring: var(--surface);
   }
   li + li {
     border-top: 1px solid var(--border);
@@ -307,11 +344,9 @@
   }
   .who:hover {
     background: var(--grey-100);
-    --avatar-ring: var(--grey-100);
   }
   .who.on {
-    background: color-mix(in srgb, var(--accent) 6%, white);
-    --avatar-ring: color-mix(in srgb, var(--accent) 6%, white);
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
   }
   .name {
     min-width: 0;
@@ -325,7 +360,7 @@
     font-size: 11px;
   }
   .state.busy {
-    color: #17733d;
+    color: var(--ok-text);
   }
   .host {
     flex: none;

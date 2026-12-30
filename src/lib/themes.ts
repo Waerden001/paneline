@@ -1,4 +1,5 @@
-// Terminal colour presets (terminal area only; the app chrome stays light). Ids are lowercase
+// Colour presets. A preset is a terminal palette; the app chrome (sidebar, header, dialogs)
+// is derived from it by `chromeVars`, so the whole window follows the preset. Ids are lowercase
 // slugs persisted in settings.json via api.setTerminalTheme; `null` there means the default.
 // Palettes are the published ones of each theme: the 16 ANSI colours, background, foreground
 // and cursor as the theme ships them for terminals (One Light and Everforest map their editor
@@ -505,4 +506,198 @@ const DEFAULT_PRESET = PRESETS.find((p) => p.id === DEFAULT_THEME_ID)!;
 /** The preset for a saved id; `null`, unknown or removed ids fall back to the default. */
 export function presetById(id: string | null | undefined): TerminalPreset {
   return PRESETS.find((p) => p.id === id) ?? DEFAULT_PRESET;
+}
+
+// ---------- app chrome derived from a preset ----------
+
+type Rgb = [number, number, number];
+
+function parse(color: string | undefined, fallback: Rgb): Rgb {
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec((color ?? "").trim());
+  if (!m) return fallback;
+  const h =
+    m[1].length === 3
+      ? m[1]
+          .split("")
+          .map((c) => c + c)
+          .join("")
+      : m[1];
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as Rgb;
+}
+
+const hex = (c: Rgb) =>
+  "#" +
+  c
+    .map((v) =>
+      Math.max(0, Math.min(255, Math.round(v)))
+        .toString(16)
+        .padStart(2, "0"),
+    )
+    .join("");
+
+/** `a` with `share` (0..1) of `b` mixed in, in sRGB. */
+const mix = (a: Rgb, b: Rgb, share: number): Rgb =>
+  a.map((v, i) => v + (b[i] - v) * share) as Rgb;
+
+const rgba = (c: Rgb, alpha: number) =>
+  `rgba(${c.map((v) => Math.round(v)).join(", ")}, ${alpha})`;
+
+function luminance(c: Rgb): number {
+  const [r, g, b] = c.map((v) => {
+    const x = v / 255;
+    return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG contrast ratio between two colours (1..21). */
+export function contrast(a: string, b: string): number {
+  const la = luminance(parse(a, [0, 0, 0]));
+  const lb = luminance(parse(b, [255, 255, 255]));
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+}
+
+/** Move `c` towards `to` until it reaches `ratio` against `bg` (or `to` itself). */
+function readable(c: Rgb, bg: Rgb, to: Rgb, ratio: number): Rgb {
+  let out = c;
+  for (let i = 0; i <= 20; i++) {
+    out = mix(c, to, i / 20);
+    if (contrast(hex(out), hex(bg)) >= ratio) break;
+  }
+  return out;
+}
+
+const WHITE: Rgb = [255, 255, 255];
+const BLACK: Rgb = [0, 0, 0];
+
+/**
+ * The default preset keeps the app's own accent and status colours rather than taking them
+ * from its palette: [accent, green, amber, red].
+ */
+const OWN_COLOURS: Record<string, [string, string, string, string]> = {
+  [DEFAULT_THEME_ID]: ["#2563eb", "#22a559", "#e0a106", "#d93a3a"],
+};
+
+/** Of white and near-black, the one that reads better on `fill`. */
+function textOn(fill: string): string {
+  return contrast("#ffffff", fill) >= contrast("#10131a", fill)
+    ? "#ffffff"
+    : "#10131a";
+}
+
+/**
+ * CSS variables of the app chrome for a preset (see app.css for what each is used for). The
+ * greys and text colours are mixes of the preset's background and foreground, so the chrome is
+ * a quieter relative of the terminal: white and near-black for the default preset, cream for
+ * Solarized Light, aubergine for Ubuntu. The accent is the palette's blue, the status colours
+ * its green, yellow and red, each nudged until it is readable on the background.
+ * Mixed here rather than with CSS `color-mix()`, which older macOS WebKit lacks.
+ */
+export function chromeVars(preset: TerminalPreset): Record<string, string> {
+  const th = preset.theme;
+  const dark = preset.isDark;
+  const bg = parse(th.background, dark ? [30, 30, 34] : WHITE);
+  const fg = parse(th.foreground, dark ? [220, 222, 228] : [31, 35, 40]);
+  /** Background with `share` of the foreground: the greys. */
+  const g = (share: number) => hex(mix(bg, fg, share));
+  const far = dark ? WHITE : BLACK; // the direction that adds contrast
+
+  const own = OWN_COLOURS[preset.id];
+  /** HSV saturation: how far a colour is from grey. */
+  const vividness = (c: Rgb) => {
+    const max = Math.max(...c);
+    return max === 0 ? 0 : (max - Math.min(...c)) / max;
+  };
+  // A dark preset's bright variant usually reads better on its background, but some palettes
+  // (Solarized) fill the bright slots with greys: take the bright one only if it is a colour.
+  const pick = (
+    i: number,
+    normal: string | undefined,
+    bright: string | undefined,
+    fallback: Rgb,
+    ratio: number,
+  ) => {
+    if (own) return parse(own[i], fallback);
+    const n = parse(normal, fallback);
+    const b = parse(bright, n);
+    const base = dark && vividness(b) >= vividness(n) * 0.7 ? b : n;
+    return readable(base, bg, far, ratio);
+  };
+  const accent = pick(
+    0,
+    th.blue,
+    th.brightBlue,
+    [37, 99, 235],
+    dark ? 5.5 : 4.5,
+  );
+  const green = pick(1, th.green, th.brightGreen, [34, 165, 89], 3);
+  const amber = pick(
+    2,
+    th.yellow,
+    th.brightYellow,
+    [224, 161, 6],
+    dark ? 3 : 2.4,
+  );
+  const red = pick(3, th.red, th.brightRed, [217, 58, 58], 3.6);
+  // Text on a tinted banner: the status colour pushed well towards the text colour.
+  const onTint = (c: Rgb) => hex(readable(mix(c, fg, 0.35), bg, far, 6));
+  const tint = (c: Rgb, share: number) => hex(mix(bg, c, share));
+  const accentHex = hex(accent);
+
+  return {
+    "--surface": hex(bg),
+    "--surface-2": g(dark ? 0.035 : 0.02),
+    "--sidebar-bg": dark ? hex(mix(bg, BLACK, 0.16)) : g(0.04),
+    "--grey-100": g(dark ? 0.07 : 0.05),
+    "--grey-150": g(dark ? 0.11 : 0.08),
+    "--grey-200": g(dark ? 0.16 : 0.12),
+    "--grey-400": g(dark ? 0.42 : 0.33),
+    "--border": g(dark ? 0.13 : 0.11),
+    "--border-strong": g(dark ? 0.22 : 0.18),
+    "--selected-bg": g(dark ? 0.14 : 0.105),
+    // Text: the preset's foreground and two fainter steps of it, each kept readable (some
+    // palettes, Solarized for one, have a foreground that is faint to begin with).
+    "--text-1": hex(readable(dark ? mix(fg, WHITE, 0.25) : fg, bg, far, 9)),
+    "--text-2": hex(readable(mix(fg, bg, dark ? 0.14 : 0.2), bg, far, 5.5)),
+    "--text-3": hex(readable(mix(fg, bg, dark ? 0.4 : 0.48), bg, far, 3.1)),
+
+    "--accent": accentHex,
+    "--accent-strong": hex(mix(accent, far, dark ? 0.22 : 0.16)),
+    "--accent-soft": rgba(accent, dark ? 0.2 : 0.1),
+    "--focus-ring": rgba(accent, dark ? 0.6 : 0.45),
+    // Text on an accent / red fill (primary and destructive buttons, a hovered menu item).
+    "--on-accent": textOn(accentHex),
+
+    "--green": hex(green),
+    "--amber": hex(amber),
+    "--red": hex(red),
+    "--red-strong": hex(mix(red, far, dark ? 0.2 : 0.14)),
+    "--on-red": textOn(hex(red)),
+
+    "--warn-bg": tint(amber, dark ? 0.16 : 0.1),
+    "--warn-border": tint(amber, dark ? 0.36 : 0.3),
+    "--warn-text": onTint(amber),
+    "--err-bg": tint(red, dark ? 0.16 : 0.07),
+    "--err-border": tint(red, dark ? 0.4 : 0.24),
+    "--err-text": onTint(red),
+    "--ok-bg": tint(green, dark ? 0.16 : 0.08),
+    "--ok-border": tint(green, dark ? 0.4 : 0.3),
+    "--ok-text": onTint(green),
+
+    // Floating things (menus, dialogs, popovers): a little lifted off a dark background.
+    "--float-bg": dark ? g(0.06) : hex(bg),
+    "--shadow-color": dark ? "rgba(0, 0, 0, 0.55)" : "rgba(15, 18, 25, 0.16)",
+    "--overlay": dark ? "rgba(0, 0, 0, 0.5)" : "rgba(20, 22, 28, 0.28)",
+    "--hover-veil": dark ? "rgba(255, 255, 255, 0.07)" : "rgba(0, 0, 0, 0.06)",
+  };
+}
+
+/** Put a preset's chrome on the document: variables, `data-theme` and the native colour scheme. */
+export function applyChrome(preset: TerminalPreset): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  for (const [k, v] of Object.entries(chromeVars(preset)))
+    root.style.setProperty(k, v);
+  root.dataset.theme = preset.isDark ? "dark" : "light";
+  root.style.colorScheme = preset.isDark ? "dark" : "light";
 }

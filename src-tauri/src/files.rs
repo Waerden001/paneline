@@ -2,6 +2,7 @@
 //! the `paneline` command. Each is one short-lived `ssh` (or `sh`, for the local host) whose
 //! variable input travels on stdin, never inside the command line, so no path needs quoting.
 use crate::error::{AppError, AppResult};
+use crate::lang::{english, tr};
 use crate::ssh;
 use crate::types::ConnTarget;
 use std::process::Stdio;
@@ -70,9 +71,14 @@ fn failure(out: &std::process::Output) -> AppError {
     })
 }
 
-fn one_line(what: &str, s: &str) -> AppResult<()> {
+/// `what`: the thing's name in Chinese and English.
+fn one_line(what: (&str, &str), s: &str) -> AppResult<()> {
     if s.chars().any(char::is_control) {
-        return Err(AppError::Invalid(format!("{what}里有控制字符")));
+        return Err(AppError::Invalid(if english() {
+            format!("the {} contains a control character", what.1)
+        } else {
+            format!("{}里有控制字符", what.0)
+        }));
     }
     Ok(())
 }
@@ -82,30 +88,38 @@ fn one_line(what: &str, s: &str) -> AppResult<()> {
 pub async fn read_text(target: &ConnTarget, cwd: &str, path: &str) -> AppResult<String> {
     let path = path.trim();
     if path.is_empty() {
-        return Err(AppError::Invalid("没有指定文件".into()));
+        return Err(AppError::Invalid(
+            tr("没有指定文件", "no file given").into(),
+        ));
     }
-    one_line("目录", cwd)?;
-    one_line("路径", path)?;
+    one_line(("目录", "directory"), cwd)?;
+    one_line(("路径", "path"), path)?;
     let out = run(target, READ_SCRIPT, format!("{cwd}\n{path}\n").as_bytes()).await?;
     if !out.status.success() {
         return Err(failure(&out));
     }
     if out.stdout.len() > TEXT_MAX {
-        return Err(AppError::Invalid(format!(
-            "文件太长，无法转发（超过 {} KB）",
-            TEXT_MAX / 1000
-        )));
+        let kb = TEXT_MAX / 1000;
+        return Err(AppError::Invalid(if english() {
+            format!("the file is too long to forward (over {kb} KB)")
+        } else {
+            format!("文件太长，无法转发（超过 {kb} KB）")
+        }));
     }
     if out.stdout.contains(&0) {
-        return Err(AppError::Invalid("这不是文本文件".into()));
+        return Err(AppError::Invalid(
+            tr("这不是文本文件", "this is not a text file").into(),
+        ));
     }
-    String::from_utf8(out.stdout).map_err(|_| AppError::Invalid("文件不是 UTF-8 文本".into()))
+    String::from_utf8(out.stdout).map_err(|_| {
+        AppError::Invalid(tr("文件不是 UTF-8 文本", "the file is not UTF-8 text").into())
+    })
 }
 
 /// Install (or update) the `paneline` command on a host, in `dir` (None = `~/.local/bin`).
 pub async fn install_cli(target: &ConnTarget, dir: Option<&str>) -> AppResult<()> {
     let dir = dir.unwrap_or("");
-    one_line("目录", dir)?;
+    one_line(("目录", "directory"), dir)?;
     let mut input = format!("{dir}\n").into_bytes();
     input.extend_from_slice(CLI_SCRIPT.as_bytes());
     let out = run(target, INSTALL_SCRIPT, &input).await?;

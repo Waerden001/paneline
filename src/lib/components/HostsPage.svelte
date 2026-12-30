@@ -2,6 +2,7 @@
   // Host management: the list of hosts (ssh config, saved connections, this machine) on the
   // left, one host's details and tmux sessions on the right. Friends live on these hosts; the
   // chat list never shows them as such.
+  import { t } from "$lib/i18n.svelte";
   import type { HostEntry, LinkStatus } from "$lib/api";
   import { app } from "$lib/stores/app.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
@@ -64,17 +65,19 @@
     const hidden = app.isHidden(h.id);
     const items: MenuItem[] = [
       {
-        label: "添加这台主机上的会话…",
+        label: t("添加这台主机上的会话…", "Add sessions from this host…"),
         onselect: () => (app.dialog = { kind: "addFriends", hostId: h.id }),
       },
       {
-        label: hidden ? "Unhide host" : "Hide host",
+        label: hidden
+          ? t("取消隐藏", "Unhide host")
+          : t("隐藏主机", "Hide host"),
         onselect: () => void app.setHidden(h.id, !hidden),
       },
     ];
     if (h.source === "saved")
       items.push({
-        label: "Delete connection…",
+        label: t("删除连接…", "Delete connection…"),
         destructive: true,
         onselect: () => {
           deleteTarget = h;
@@ -89,10 +92,10 @@
   }
 
   function describe(h: HostEntry): string {
-    const t = h.target;
-    if (t.kind === "alias") return t.alias;
-    if (t.kind === "local") return "this machine";
-    return `${t.user ? t.user + "@" : ""}${t.host}${t.port ? ":" + t.port : ""}`;
+    const tg = h.target;
+    if (tg.kind === "alias") return tg.alias;
+    if (tg.kind === "local") return t("这台电脑", "this computer");
+    return `${tg.user ? tg.user + "@" : ""}${tg.host}${tg.port ? ":" + tg.port : ""}`;
   }
 
   /** The host link's state, for the dot on its row; undefined = not watched. */
@@ -101,11 +104,14 @@
       ? (app.rosters[h.id]?.status ?? "connecting")
       : undefined;
   }
-  const LINK_TEXT: Record<LinkStatus, string> = {
-    connected: "已连接：PaneLine 在监视这台主机上的会话",
-    connecting: "正在连接",
-    error: "连接不上（会一直重试）",
-  };
+  const LINK_TEXT = $derived<Record<LinkStatus, string>>({
+    connected: t(
+      "已连接：PaneLine 在监视这台主机上的会话",
+      "Connected: PaneLine is watching the sessions on this host",
+    ),
+    connecting: t("正在连接", "Connecting"),
+    error: t("连接不上（会一直重试）", "Can’t be reached (it keeps retrying)"),
+  });
   const friendCount = (h: HostEntry) =>
     app.book.friends.filter((f) => f.hostId === h.id).length;
 </script>
@@ -140,7 +146,14 @@
         <span class="badge ssh" aria-hidden="true">&gt;_</span>
       {/if}
       <span class="name">{h.name}</span>
-      {#if n > 0}<span class="count" title={`${n} 个好友`}>{n}</span>{/if}
+      {#if n > 0}
+        <span
+          class="count"
+          title={t(`${n} 个好友`, `${n} ${n === 1 ? "friend" : "friends"}`)}
+        >
+          {n}
+        </span>
+      {/if}
       {#if link}
         <span
           class="link {link}"
@@ -152,8 +165,8 @@
       <button
         type="button"
         class="icon-btn more hover-only"
-        title="More actions"
-        aria-label={`Actions for ${h.name}`}
+        title={t("更多操作", "More")}
+        aria-label={t(`${h.name} 的更多操作`, `More for ${h.name}`)}
         aria-haspopup="menu"
         aria-expanded={menu?.host.id === h.id}
         onclick={(e) => {
@@ -173,14 +186,14 @@
 {/snippet}
 
 <div class="hosts-page">
-  <nav class="hostlist" aria-label="Hosts">
+  <nav class="hostlist" aria-label={t("主机", "Hosts")}>
     <div class="section-head">
-      <h2>主机</h2>
+      <h2>{t("主机", "Hosts")}</h2>
       <button
         type="button"
         class="icon-btn add"
-        title="New connection"
-        aria-label="New connection"
+        title={t("新建连接", "New connection")}
+        aria-label={t("新建连接", "New connection")}
         onclick={() => (app.dialog = { kind: "newConnection" })}
       >
         +
@@ -206,7 +219,7 @@
       {/if}
 
       {#if savedHosts.length > 0}
-        <h3>Saved</h3>
+        <h3>{t("已保存", "Saved")}</h3>
         <ul>
           {#each savedHosts as h (h.id)}{@render hostRow(h, false)}{/each}
         </ul>
@@ -217,7 +230,9 @@
           type="button"
           class="group-toggle"
           aria-expanded={app.hiddenOpen}
-          title={app.hiddenOpen ? "Collapse hidden hosts" : "Show hidden hosts"}
+          title={app.hiddenOpen
+            ? t("收起已隐藏的主机", "Collapse hidden hosts")
+            : t("显示已隐藏的主机", "Show hidden hosts")}
           onclick={() => (app.hiddenOpen = !app.hiddenOpen)}
         >
           <svg
@@ -237,7 +252,10 @@
               stroke-linejoin="round"
             />
           </svg>
-          Hidden ({hiddenHosts.length})
+          {t(
+            `已隐藏（${hiddenHosts.length}）`,
+            `Hidden (${hiddenHosts.length})`,
+          )}
         </button>
         {#if app.hiddenOpen}
           <ul class="hidden-list">
@@ -248,8 +266,10 @@
 
       {#if app.hostsLoaded && app.hosts.length === 0 && !app.hostsError}
         <p class="hint">
-          No hosts yet. Hosts from ~/.ssh/config show up here; add others with
-          “New connection”.
+          {t(
+            "还没有主机。~/.ssh/config 里的主机会出现在这里；其他主机用“新建连接”添加。",
+            "No hosts yet. Hosts from ~/.ssh/config show up here; add others with “New connection”.",
+          )}
         </p>
       {/if}
     </div>
@@ -260,7 +280,7 @@
         class="btn new"
         onclick={() => (app.dialog = { kind: "newConnection" })}
       >
-        New connection
+        {t("新建连接", "New connection")}
       </button>
     </div>
   </nav>
@@ -271,11 +291,15 @@
     {:else}
       <div class="pick">
         <h1>
-          {app.hosts.length ? "选择一台主机" : "Add your first host"}
+          {app.hosts.length
+            ? t("选择一台主机", "Pick a host")
+            : t("添加第一台主机", "Add your first host")}
         </h1>
         <p>
-          好友（agent）运行在这些主机的 tmux
-          会话里。在这里测试连接、查看每台主机上的会话；已连通的主机会被持续监视，它上面的会话可以随时加为好友。
+          {t(
+            "好友（agent）运行在这些主机的 tmux 会话里。在这里测试连接、查看每台主机上的会话；已连通的主机会被持续监视，它上面的会话可以随时加为好友。",
+            "Your friends (agents) run in tmux sessions on these hosts. Test a connection here and look at the sessions on each host; a host that works is watched from then on, and its sessions can be added as friends at any time.",
+          )}
         </p>
       </div>
     {/if}
@@ -293,9 +317,16 @@
 
 <ConfirmDialog
   bind:open={deleteOpen}
-  title={`Delete “${deleteTarget?.name ?? ""}”?`}
-  message="The saved connection is removed from PaneLine. Nothing changes on the host, and its tmux sessions keep running."
-  confirmLabel="Delete"
+  title={t(
+    `删除 “${deleteTarget?.name ?? ""}”？`,
+    `Delete “${deleteTarget?.name ?? ""}”?`,
+  )}
+  message={t(
+    "只是把这条已保存的连接从 PaneLine 里删掉。主机上什么都不会变，它的 tmux 会话照常运行。",
+    "The saved connection is removed from PaneLine. Nothing changes on the host, and its tmux sessions keep running.",
+  )}
+  confirmLabel={t("删除", "Delete")}
+  cancelLabel={t("取消", "Cancel")}
   destructive
   onconfirm={() => deleteTarget && app.deleteHost(deleteTarget.id)}
 />
@@ -451,7 +482,7 @@
   }
   .badge.saved {
     border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
-    background: color-mix(in srgb, var(--accent) 8%, white);
+    background: color-mix(in srgb, var(--accent) 8%, var(--surface));
     color: var(--accent);
     font-family: var(--font);
     font-size: 11px;

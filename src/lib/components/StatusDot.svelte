@@ -1,15 +1,16 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { ConnStatus } from "$lib/api";
 
   let { status }: { status: ConnStatus } = $props();
 
-  const labels: Record<ConnStatus, string> = {
-    connecting: "Connecting",
-    connected: "Connected",
-    reconnecting: "Reconnecting",
-    disconnected: "Disconnected",
-    error: "Error",
-  };
+  const labels = $derived<Record<ConnStatus, string>>({
+    connecting: t("正在连接", "Connecting"),
+    connected: t("已连接", "Connected"),
+    reconnecting: t("正在重新连接", "Reconnecting"),
+    disconnected: t("已断开", "Disconnected"),
+    error: t("出错", "Error"),
+  });
 </script>
 
 <span

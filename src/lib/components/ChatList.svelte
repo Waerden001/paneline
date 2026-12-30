@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { shortcut } from "$lib/platform";
   // The left column: search, group filters and the list of friends (agents), most recent on
   // top with pinned ones first — like the chat list of a messenger.
+  import { tick } from "svelte";
+  import { shortcut } from "$lib/platform";
+  import { t } from "$lib/i18n.svelte";
   import type { AgentInfo, Friend, HostEntry } from "$lib/api";
   import { app } from "$lib/stores/app.svelte";
   import { outbox } from "$lib/stores/outbox.svelte";
@@ -28,17 +30,24 @@
   );
 
   $effect(() => {
-    const t = setInterval(() => (now = Date.now()), 30_000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => (now = Date.now()), 30_000);
+    return () => clearInterval(timer);
   });
 
   // A chat opened from elsewhere (search, a dialog, a notification): bring its row into view.
+  // Only when the shown friend changes: the list is recomputed on every roster event, and
+  // following that would pull a list the user is scrolling back to the selected row.
+  let scrolledTo: string | null = null;
   $effect(() => {
     const id = shownId;
-    void rows.length;
-    if (!id || !listEl) return;
-    const sel = listEl.querySelector<HTMLElement>(".row.selected");
-    sel?.scrollIntoView({ block: "nearest" });
+    if (id === scrolledTo) return;
+    scrolledTo = id;
+    if (!id) return;
+    void tick().then(() =>
+      listEl
+        ?.querySelector<HTMLElement>(".row.selected")
+        ?.scrollIntoView({ block: "nearest" }),
+    );
   });
 
   $effect(() => {
@@ -146,22 +155,25 @@
     if (r) plusMenu = { x: r.left, y: r.bottom + 4 };
   }
 
-  const plusItems: MenuItem[] = [
-    { label: "新建好友…", onselect: () => (app.dialog = { kind: "newAgent" }) },
+  const plusItems = $derived<MenuItem[]>([
     {
-      label: "添加已有会话…",
+      label: t("新建好友…", "New friend…"),
+      onselect: () => (app.dialog = { kind: "newAgent" }),
+    },
+    {
+      label: t("添加已有会话…", "Add existing sessions…"),
       onselect: () => (app.dialog = { kind: "addFriends" }),
     },
     {
-      label: "新建群组…",
+      label: t("新建群组…", "New group…"),
       onselect: () => (app.dialog = { kind: "group", id: null }),
     },
     { label: "", separator: true },
     {
-      label: "管理主机",
+      label: t("管理主机", "Manage hosts"),
       onselect: () => (app.view = { kind: "hosts", hostId: null }),
     },
-  ];
+  ]);
 
   function onSearchKey(e: KeyboardEvent) {
     if (e.isComposing) return;
@@ -210,8 +222,11 @@
         bind:this={searchEl}
         bind:value={query}
         type="text"
-        placeholder="搜索"
-        aria-label="搜索好友、主机、群组、目录"
+        placeholder={t("搜索", "Search")}
+        aria-label={t(
+          "搜索好友、主机、群组、目录",
+          "Search friends, hosts, groups, directories",
+        )}
         spellcheck="false"
         autocomplete="off"
         onkeydown={onSearchKey}
@@ -222,8 +237,11 @@
       type="button"
       class="plus"
       bind:this={plusBtn}
-      title="新建好友、添加已有会话、新建群组"
-      aria-label="添加"
+      title={t(
+        "新建好友、添加已有会话、新建群组",
+        "New friend, add existing sessions, new group",
+      )}
+      aria-label={t("添加", "Add")}
       aria-haspopup="menu"
       aria-expanded={plusMenu !== null}
       onclick={togglePlus}
@@ -240,7 +258,7 @@
   </div>
 
   {#if !q && (app.book.groups.length > 0 || app.friendHosts.length > 1)}
-    <div class="chips" role="tablist" aria-label="群组">
+    <div class="chips" role="tablist" aria-label={t("群组", "Groups")}>
       <button
         type="button"
         role="tab"
@@ -249,7 +267,7 @@
         aria-selected={filter.kind === "all"}
         onclick={() => (app.filter = { kind: "all" })}
       >
-        全部
+        {t("全部", "All")}
       </button>
       {#each app.book.groups as g (g.id)}
         {@const on = filter.kind === "group" && filter.id === g.id}
@@ -259,7 +277,10 @@
           class="chip"
           class:on
           aria-selected={on}
-          title={`${g.name}（${g.members.length} 个成员）— 右键管理`}
+          title={t(
+            `${g.name}（${g.members.length} 个成员）— 右键管理`,
+            `${g.name} (${g.members.length} ${g.members.length === 1 ? "member" : "members"}); right-click to edit`,
+          )}
           onclick={() => (app.filter = { kind: "group", id: g.id })}
           oncontextmenu={(e) => {
             e.preventDefault();
@@ -278,7 +299,7 @@
           class="chip host"
           class:on
           aria-selected={on}
-          title={`主机 ${h.name} 上的好友`}
+          title={t(`主机 ${h.name} 上的好友`, `Friends on host ${h.name}`)}
           onclick={() => (app.filter = { kind: "host", hostId: h.id })}
         >
           <span class="at" aria-hidden="true">@</span>{h.name}
@@ -290,13 +311,18 @@
   <div class="scroll" bind:this={listEl}>
     {#if filterGroup && !q}
       <div class="group-bar">
-        <span>{filterGroup.members.length} 个成员</span>
+        <span>
+          {t(
+            `${filterGroup.members.length} 个成员`,
+            `${filterGroup.members.length} ${filterGroup.members.length === 1 ? "member" : "members"}`,
+          )}
+        </span>
         <button
           type="button"
           class="link"
           onclick={() => (app.dialog = { kind: "group", id: filterGroup.id })}
         >
-          管理群组
+          {t("管理群组", "Edit group")}
         </button>
       </div>
     {/if}
@@ -329,18 +355,13 @@
             }}
           >
             <span class="avatar-wrap">
-              <Avatar
-                name={f.name}
-                emoji={f.avatar}
-                command={a?.command ?? ""}
-                dim={st === "offline"}
-              />
+              <Avatar name={f.name} emoji={f.avatar} dim={st === "offline"} />
               {#if st === "unread"}
                 <span
                   class="unread"
                   class:quiet={f.muted}
                   role="img"
-                  aria-label="有新消息"
+                  aria-label={t("有新消息", "New message")}
                 ></span>
               {/if}
             </span>
@@ -354,7 +375,7 @@
                     height="10"
                     viewBox="0 0 16 16"
                     role="img"
-                    aria-label="已置顶"
+                    aria-label={t("已置顶", "Pinned")}
                   >
                     <path
                       d="M9.8 1.6l4.6 4.6-1.5.4-2.6 2.6.2 3.3-1.2 1.2L6 10.4 2.2 14.2l-.4-.4L5.6 10 2.3 6.7l1.2-1.2 3.3.2 2.6-2.6z"
@@ -367,7 +388,11 @@
               <span class="line2">
                 <span class="sub">{app.subtitleOf(f)}</span>
                 {#if st === "working"}
-                  <span class="typing" role="img" aria-label="工作中">
+                  <span
+                    class="typing"
+                    role="img"
+                    aria-label={t("工作中", "Working")}
+                  >
                     <i></i><i></i><i></i>
                   </span>
                 {/if}
@@ -383,7 +408,7 @@
                     stroke-linecap="round"
                     stroke-linejoin="round"
                     role="img"
-                    aria-label="消息免打扰"
+                    aria-label={t("消息免打扰", "Muted")}
                   >
                     <path
                       d="M4.5 6.5a3.5 3.5 0 0 1 6.2-2.2M11.5 7v2.5l1.5 2H5.5"
@@ -397,8 +422,8 @@
             <button
               type="button"
               class="more"
-              title="更多操作"
-              aria-label={`${f.name} 的更多操作`}
+              title={t("更多操作", "More")}
+              aria-label={t(`${f.name} 的更多操作`, `More for ${f.name}`)}
               aria-haspopup="menu"
               onclick={(e) => moreMenu(e, f)}
               onkeydown={(e) => e.stopPropagation()}
@@ -420,7 +445,7 @@
     </ul>
 
     {#if q && strangers.length > 0}
-      <h3>未添加</h3>
+      <h3>{t("未添加", "Not added yet")}</h3>
       <ul>
         {#each strangers as s (s.host.id + "\u0000" + s.agent.key)}
           <li>
@@ -428,7 +453,10 @@
               class="row stranger"
               role="button"
               tabindex="0"
-              title={`加为好友并打开 — ${s.host.name} · ${s.agent.cwd}`}
+              title={t(
+                `加为好友并打开 — ${s.host.name} · ${s.agent.cwd}`,
+                `Add as a friend and open: ${s.host.name} · ${s.agent.cwd}`,
+              )}
               onclick={() => addStranger(s.host, s.agent)}
               onkeydown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
@@ -438,7 +466,7 @@
               }}
             >
               <span class="avatar-wrap">
-                <Avatar name={s.agent.key} command={s.agent.command} />
+                <Avatar name={s.agent.key} />
               </span>
               <span class="text">
                 <span class="line1">
@@ -447,7 +475,9 @@
                 </span>
                 <span class="line2">
                   <span class="sub">{agentSubtitle(s.agent)}</span>
-                  <span class="add" aria-hidden="true">＋ 添加</span>
+                  <span class="add" aria-hidden="true">
+                    ＋ {t("添加", "Add")}
+                  </span>
                 </span>
               </span>
             </div>
@@ -458,22 +488,34 @@
 
     {#if rows.length === 0 && strangers.length === 0}
       {#if q}
-        <p class="hint">没有匹配 “{query.trim()}” 的好友或会话。</p>
+        <p class="hint">
+          {t(
+            `没有匹配 “${query.trim()}” 的好友或会话。`,
+            `No friend or session matches “${query.trim()}”.`,
+          )}
+        </p>
       {:else if app.bookLoaded && app.book.friends.length === 0}
         <div class="empty">
-          <p>还没有好友。把主机上已有的 tmux 会话加进来，或新建一个。</p>
+          <p>
+            {t(
+              "还没有好友。把主机上已有的 tmux 会话加进来，或新建一个。",
+              "No friends yet. Add tmux sessions that already exist on your hosts, or start a new one.",
+            )}
+          </p>
           <button
             type="button"
             class="btn"
             onclick={() => (app.dialog = { kind: "addFriends" })}
           >
-            添加已有会话…
+            {t("添加已有会话…", "Add existing sessions…")}
           </button>
         </div>
       {:else if filterGroup}
-        <p class="hint">这个群组还没有成员。</p>
+        <p class="hint">
+          {t("这个群组还没有成员。", "This group has no members yet.")}
+        </p>
       {:else if filter.kind !== "all"}
-        <p class="hint">这里没有好友。</p>
+        <p class="hint">{t("这里没有好友。", "No friends here.")}</p>
       {/if}
     {/if}
   </div>
@@ -483,7 +525,10 @@
       type="button"
       class="btn hosts"
       class:active={app.view.kind === "hosts"}
-      title="管理主机：ssh 连接、测试、每台主机上的会话"
+      title={t(
+        "管理主机：ssh 连接、测试、每台主机上的会话",
+        "Hosts: ssh connections, tests, and the sessions on each host",
+      )}
       onclick={() => (app.view = { kind: "hosts", hostId: null })}
     >
       <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true">
@@ -510,13 +555,13 @@
         <circle cx="4.6" cy="4.8" r="0.8" fill="currentColor" />
         <circle cx="4.6" cy="11.2" r="0.8" fill="currentColor" />
       </svg>
-      主机
+      {t("主机", "Hosts")}
       {#if linkTrouble}
         <span
           class="trouble"
           role="img"
-          aria-label="有主机连接不上"
-          title="有主机连接不上"
+          aria-label={t("有主机连接不上", "A host can’t be reached")}
+          title={t("有主机连接不上", "A host can’t be reached")}
         ></span>
       {/if}
     </button>
@@ -524,8 +569,14 @@
       type="button"
       class="btn outbox-btn"
       class:active={outbox.open}
-      title="待发送：等你确认后才发出的转发文稿"
-      aria-label={`待发送${outbox.cards.length ? `（${outbox.cards.length}）` : ""}`}
+      title={t(
+        "待发送：等你确认后才发出的转发文稿",
+        "To send: forwarded drafts that go out only when you confirm",
+      )}
+      aria-label={t(
+        `待发送${outbox.cards.length ? `（${outbox.cards.length}）` : ""}`,
+        `To send${outbox.cards.length ? ` (${outbox.cards.length})` : ""}`,
+      )}
       aria-pressed={outbox.open}
       onclick={() => (outbox.open = !outbox.open)}
     >
@@ -569,7 +620,6 @@
     background: var(--sidebar-bg);
     border-right: 1px solid var(--border);
     min-height: 0;
-    --avatar-ring: var(--sidebar-bg);
   }
   .top {
     flex: none;
@@ -667,7 +717,7 @@
   .chip.on {
     border-color: var(--accent);
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
   }
   .chip:focus-visible {
     outline: 2px solid var(--focus-ring);
@@ -727,15 +777,12 @@
   }
   .row.pinned {
     background: color-mix(in srgb, var(--grey-150) 70%, var(--sidebar-bg));
-    --avatar-ring: color-mix(in srgb, var(--grey-150) 70%, var(--sidebar-bg));
   }
   .row:hover {
     background: var(--grey-150);
-    --avatar-ring: var(--grey-150);
   }
   .row.selected {
     background: var(--selected-bg);
-    --avatar-ring: var(--selected-bg);
   }
   .row:focus-visible {
     outline: 2px solid var(--focus-ring);

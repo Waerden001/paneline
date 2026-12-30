@@ -2,6 +2,7 @@
 //! `<app config dir>/friends.json`; unsent composer text per friend in `drafts.json`.
 //! Everything here is local to the Mac. Nothing in it changes a tmux session.
 use crate::error::{AppError, AppResult};
+use crate::lang::{english, tr};
 use crate::types::{Book, Friend, FriendPatch, Group, NewFriend, SentNote};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,15 +37,39 @@ fn write_json<T: serde::Serialize>(path: &PathBuf, value: &T) -> AppResult<()> {
 }
 
 /// A display name (friend or group): trimmed, 1..=40 characters, no control characters.
-fn clean_name(name: &str, what: &str) -> AppResult<String> {
+/// What a name belongs to, in both languages (for error messages).
+#[derive(Clone, Copy)]
+struct Kind {
+    zh: &'static str,
+    en: &'static str,
+}
+const FRIEND: Kind = Kind {
+    zh: "好友",
+    en: "friend",
+};
+const GROUP: Kind = Kind {
+    zh: "群组",
+    en: "group",
+};
+
+fn clean_name(name: &str, what: Kind) -> AppResult<String> {
     let n = name.trim();
     if n.is_empty() {
-        return Err(AppError::Invalid(format!("{what}名字不能为空")));
+        return Err(AppError::Invalid(if english() {
+            format!("the {} name is empty", what.en)
+        } else {
+            format!("{}名字不能为空", what.zh)
+        }));
     }
     if n.chars().count() > NAME_MAX || n.chars().any(char::is_control) {
-        return Err(AppError::Invalid(format!(
-            "{what}名字最多 {NAME_MAX} 个字符，且不能包含控制字符"
-        )));
+        return Err(AppError::Invalid(if english() {
+            format!(
+                "the {} name can have at most {NAME_MAX} characters and no control characters",
+                what.en
+            )
+        } else {
+            format!("{}名字最多 {NAME_MAX} 个字符，且不能包含控制字符", what.zh)
+        }));
     }
     Ok(n.to_string())
 }
@@ -116,7 +141,7 @@ impl BookStore {
                     continue;
                 }
                 let wanted =
-                    clean_name(&it.name, "好友").or_else(|_| clean_name(&it.key, "好友"))?;
+                    clean_name(&it.name, FRIEND).or_else(|_| clean_name(&it.key, FRIEND))?;
                 let name = unique_friend_name(book, &wanted, &it.host_name);
                 book.friends.push(Friend {
                     id: uuid::Uuid::new_v4().to_string(),
@@ -139,9 +164,13 @@ impl BookStore {
         self.update(|book| {
             let name = match &patch.name {
                 Some(n) => {
-                    let n = clean_name(n, "好友")?;
+                    let n = clean_name(n, FRIEND)?;
                     if friend_name_taken(book, &n, Some(id)) {
-                        return Err(AppError::Invalid(format!("已有好友叫 {n:?}")));
+                        return Err(AppError::Invalid(if english() {
+                            format!("another friend is already named {n:?}")
+                        } else {
+                            format!("已有好友叫 {n:?}")
+                        }));
                     }
                     Some(n)
                 }
@@ -159,7 +188,11 @@ impl BookStore {
                         .iter()
                         .any(|f| f.id != id && Some(&f.host_id) == host.as_ref() && &f.key == k)
                 {
-                    return Err(AppError::Invalid(format!("该主机上已有好友对应会话 {k:?}")));
+                    return Err(AppError::Invalid(if english() {
+                        format!("another friend already stands for session {k:?} on that host")
+                    } else {
+                        format!("该主机上已有好友对应会话 {k:?}")
+                    }));
                 }
             }
             let f = book
@@ -173,7 +206,9 @@ impl BookStore {
             if let Some(a) = patch.avatar {
                 let a = a.trim().to_string();
                 if a.chars().count() > 8 || a.chars().any(char::is_control) {
-                    return Err(AppError::Invalid("头像请用一个 emoji".into()));
+                    return Err(AppError::Invalid(
+                        tr("头像请用一个 emoji", "the avatar must be a single emoji").into(),
+                    ));
                 }
                 f.avatar = (!a.is_empty()).then_some(a);
             }
@@ -214,13 +249,17 @@ impl BookStore {
         members: Vec<String>,
     ) -> AppResult<Book> {
         self.update(|book| {
-            let name = clean_name(name, "群组")?;
+            let name = clean_name(name, GROUP)?;
             if book
                 .groups
                 .iter()
                 .any(|g| same(&g.name, &name) && Some(g.id.as_str()) != id)
             {
-                return Err(AppError::Invalid(format!("已有群组叫 {name:?}")));
+                return Err(AppError::Invalid(if english() {
+                    format!("another group is already named {name:?}")
+                } else {
+                    format!("已有群组叫 {name:?}")
+                }));
             }
             let mut kept: Vec<String> = Vec::new();
             for m in members {
@@ -301,7 +340,9 @@ impl BookStore {
     /// Remember unsent text for a friend; empty text forgets it.
     pub fn set_draft(&self, friend_id: &str, text: &str) -> AppResult<()> {
         if text.len() > DRAFT_MAX {
-            return Err(AppError::Invalid("草稿太长，无法保存".into()));
+            return Err(AppError::Invalid(
+                tr("草稿太长，无法保存", "the draft is too long to save").into(),
+            ));
         }
         let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut all: HashMap<String, String> = read_json(&self.drafts)?;

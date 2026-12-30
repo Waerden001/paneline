@@ -5,9 +5,16 @@
 //
 // Deliberately framework-free: the hot path (output events -> term.write) never touches Svelte
 // reactivity. The UI learns about alternate-screen switches through `hooks.onAltChange`.
+//
+// A terminal here is a mirror of a tmux pane, fed with the pane's raw output. That only works
+// while both have the same size: on a size change tmux and xterm each reflow their own copy and
+// the copies differ, so whatever the program then repaints lands in the wrong place. Hence the
+// rule: after any size change the pane is restored (redrawn from tmux's copy): see `noteSize`,
+// `resize` and the `stale` flag.
 import { isMac } from "$lib/platform";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import type { RestoreEvent } from "./api";
 import { b64ToBytes } from "./api";
 import { presetById } from "./themes";
@@ -22,6 +29,8 @@ export interface TermEntry {
   /** Host element the terminal is opened into; moved between containers when re-shown. */
   el: HTMLDivElement;
   alternate: boolean;
+  /** The pane changed size since this terminal was last redrawn from tmux: it needs a restore. */
+  stale: boolean;
 }
 
 export interface TerminalHooks {
@@ -37,7 +46,57 @@ export interface TerminalHooks {
   onOutput(connId: string, paneId: string, bytes: Uint8Array): void;
 }
 
+/** localStorage key: "dom" keeps the DOM renderer everywhere (an escape hatch for a bad GPU driver). */
+const RENDERER_KEY = "paneline.renderer";
+
+/**
+ * WebGL is for the app on Windows / Linux. Not on the Mac (the DOM renderer is fine at its
+ * integer display scales), not in a plain browser (the mock: nothing to gain, and headless
+ * browsers have no GPU), and not when switched off with `RENDERER_KEY`.
+ */
+function wantsWebgl(): boolean {
+  if (isMac || !("__TAURI_INTERNALS__" in window)) return false;
+  try {
+    return localStorage.getItem(RENDERER_KEY) !== "dom";
+  } catch {
+    return true;
+  }
+}
+
+let webglProbe: boolean | null = null;
+
+/**
+ * Whether WebGL 2 with real hardware behind it works here (asked once): a context can be made,
+ * and something drawn with it can be read back. A software fallback doesn't count (it is
+ * slower than the DOM renderer), and neither does a context that comes up but never draws,
+ * as happens without a working GPU process.
+ */
+function hardwareWebgl(): boolean {
+  if (webglProbe !== null) return webglProbe;
+  webglProbe = false;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 4;
+    const gl = canvas.getContext("webgl2", {
+      failIfMajorPerformanceCaveat: true,
+    });
+    if (gl && !gl.isContextLost()) {
+      gl.clearColor(1, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const px = new Uint8Array(4);
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      webglProbe =
+        px[0] === 255 && px[3] === 255 && gl.getError() === gl.NO_ERROR;
+    }
+  } catch {
+    // No WebGL: the DOM renderer.
+  }
+  return webglProbe;
+}
+
 const MAX_PENDING = 2 * 1024 * 1024;
+/** After the last size change of a pane, how long until it is redrawn from tmux. */
+const RESYNC_MS = 200;
 const keyOf = (connId: string, paneId: string) => `${connId}\u0000${paneId}`;
 
 interface Pending {
@@ -51,6 +110,13 @@ class TerminalRegistry {
   private entries = new Map<string, TermEntry>();
   private pending = new Map<string, Pending>();
   private closed = new Set<string>();
+  /** Last known size of each pane (from layout snapshots), as "cols x rows". */
+  private sizes = new Map<string, { cols: number; rows: number }>();
+  /** Restores waiting for a pane's size to settle: key -> timer and what to run. */
+  private resyncs = new Map<
+    string,
+    { timer: ReturnType<typeof setTimeout>; run: () => void }
+  >();
   hooks: TerminalHooks | null = null;
   /** Colours for every terminal (see themes.ts); set by the store from the settings. */
   private theme: ITheme = presetById(null).theme;
@@ -80,6 +146,70 @@ class TerminalRegistry {
     return this.entries.get(keyOf(connId, paneId));
   }
 
+  /**
+   * A layout snapshot says pane `paneId` is `cols` x `rows`. If that is a change, what this
+   * side holds for the pane (a terminal, or output buffered for one) was laid out for the old
+   * size and is no longer a faithful copy.
+   */
+  noteSize(connId: string, paneId: string, cols: number, rows: number): void {
+    if (cols <= 0 || rows <= 0) return;
+    const key = keyOf(connId, paneId);
+    const was = this.sizes.get(key);
+    this.sizes.set(key, { cols, rows });
+    if (!was || (was.cols === cols && was.rows === rows)) return;
+    const entry = this.entries.get(key);
+    if (entry) entry.stale = true;
+    // Buffered output for a pane never shown: drop it, the pane is restored when first shown.
+    else this.pending.delete(key);
+  }
+
+  /**
+   * Size a pane's terminal to the pane. If that changes its size, `resync` (a restore request)
+   * runs once the size has been stable for a moment: a window being dragged changes it many
+   * times.
+   */
+  resize(
+    entry: TermEntry,
+    cols: number,
+    rows: number,
+    resync: () => void,
+  ): void {
+    if (entry.term.cols === cols && entry.term.rows === rows) return;
+    entry.term.resize(cols, rows);
+    entry.stale = true;
+    const key = entry.key;
+    clearTimeout(this.resyncs.get(key)?.timer);
+    this.resyncs.set(key, {
+      run: resync,
+      timer: setTimeout(
+        () => this.flushResync(entry.connId, entry.paneId),
+        RESYNC_MS,
+      ),
+    });
+  }
+
+  /** The settle delay is over: run the pending resync. */
+  private flushResync(connId: string, paneId: string): void {
+    const key = keyOf(connId, paneId);
+    const r = this.resyncs.get(key);
+    if (!r) return;
+    this.resyncs.delete(key);
+    r.run();
+  }
+
+  /**
+   * Drop a pending resync; true if there was one. For a caller that restores the pane right
+   * away instead (a pane coming into view should not wait for the settle delay).
+   */
+  cancelResync(connId: string, paneId: string): boolean {
+    const key = keyOf(connId, paneId);
+    const r = this.resyncs.get(key);
+    if (!r) return false;
+    clearTimeout(r.timer);
+    this.resyncs.delete(key);
+    return true;
+  }
+
   /** Get or create the terminal for a pane and open it inside `container` (visible). */
   attach(
     connId: string,
@@ -100,6 +230,7 @@ class TerminalRegistry {
     if (entry.el.parentElement !== container) container.appendChild(entry.el);
     if (fresh) {
       entry.term.open(entry.el);
+      this.useWebgl(entry);
       const p = this.pending.get(key);
       this.pending.delete(key);
       if (p) for (const c of p.chunks) entry.term.write(c);
@@ -107,6 +238,8 @@ class TerminalRegistry {
       this.syncAlt(entry);
     } else {
       entry.term.refresh(0, entry.term.rows - 1);
+      // Resized while it was out of view: what it shows was laid out for another size.
+      needsRestore = entry.stale;
     }
     return { entry, fresh, needsRestore };
   }
@@ -144,6 +277,7 @@ class TerminalRegistry {
     const data = b64ToBytes(e.dataB64);
     const entry = this.entries.get(key);
     if (entry) {
+      entry.stale = false;
       entry.term.reset();
       if (pre) entry.term.write(pre);
       entry.term.write(data);
@@ -168,6 +302,10 @@ class TerminalRegistry {
       if (key.startsWith(prefix) && !livePaneIds.has(key.slice(prefix.length)))
         this.pending.delete(key);
     }
+    for (const key of this.sizes.keys()) {
+      if (key.startsWith(prefix) && !livePaneIds.has(key.slice(prefix.length)))
+        this.sizes.delete(key);
+    }
   }
 
   /** Dispose everything belonging to a connection and ignore its later events. */
@@ -178,14 +316,36 @@ class TerminalRegistry {
     const prefix = connId + "\u0000";
     for (const key of this.pending.keys())
       if (key.startsWith(prefix)) this.pending.delete(key);
+    for (const key of this.sizes.keys())
+      if (key.startsWith(prefix)) this.sizes.delete(key);
   }
 
   private disposeKey(key: string) {
     const entry = this.entries.get(key);
     if (!entry) return;
     this.entries.delete(key);
+    clearTimeout(this.resyncs.get(key)?.timer);
+    this.resyncs.delete(key);
     entry.term.dispose();
     entry.el.remove();
+  }
+
+  /**
+   * In the app, off the Mac, draw with WebGL. The DOM renderer lays every row out as text; on Windows
+   * (fractional display scaling, CJK glyphs from a fallback font) rows shift by a pixel as
+   * they are reused, which shows as jitter while scrolling. WebGL draws each cell on the pixel
+   * grid. Where hardware WebGL is not available, or its context is lost, the DOM renderer
+   * carries on.
+   */
+  private useWebgl(entry: TermEntry): void {
+    if (!wantsWebgl() || !hardwareWebgl()) return;
+    try {
+      const gl = new WebglAddon();
+      gl.onContextLoss(() => gl.dispose());
+      entry.term.loadAddon(gl);
+    } catch {
+      // The DOM renderer stays.
+    }
   }
 
   private syncAlt(entry: TermEntry) {
@@ -196,12 +356,16 @@ class TerminalRegistry {
   }
 
   private create(connId: string, paneId: string): TermEntry {
+    // Start at the pane's size when it is known, so buffered output is laid out as tmux has it.
+    const size = this.sizes.get(keyOf(connId, paneId));
     const term = new Terminal({
+      ...(size ? { cols: size.cols, rows: size.rows } : {}),
       fontFamily: this.fontFamily,
       fontSize: this.fontSize,
       lineHeight: 1.15,
       theme: this.theme,
       scrollback: 5000,
+      smoothScrollDuration: 0,
       cursorBlink: false,
       cursorStyle: "block",
       cursorInactiveStyle: "outline",
@@ -221,6 +385,7 @@ class TerminalRegistry {
       fit,
       el,
       alternate: false,
+      stale: false,
     };
 
     // xterm draws no cursor until the terminal has been focused or switched screens once. In

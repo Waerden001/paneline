@@ -1,8 +1,10 @@
 <script lang="ts">
-  import { shortcut } from "$lib/platform";
-  // Chat-list-footer button + popover for the terminal colour presets. A click applies the preset
-  // to every terminal at once and saves it; Escape or a click elsewhere closes the popover.
+  // Chat-list-footer button + popover: language, colour preset (the terminals and the whole
+  // window follow it) and terminal font. A choice applies at once and is saved; Escape or a
+  // click elsewhere closes the popover.
   import { tick } from "svelte";
+  import { shortcut } from "$lib/platform";
+  import { i18n, t } from "$lib/i18n.svelte";
   import { app } from "$lib/stores/app.svelte";
   import { PRESETS, type TerminalPreset } from "$lib/themes";
   import {
@@ -24,10 +26,18 @@
   const fontChoices = $derived(
     FONTS.filter((f) => available.has(f.id) || f.id === font),
   );
-  const groups = [
-    { label: "Light", presets: PRESETS.filter((p) => !p.isDark) },
-    { label: "Dark", presets: PRESETS.filter((p) => p.isDark) },
-  ];
+  const groups = $derived([
+    {
+      id: "light",
+      label: t("浅色", "Light"),
+      presets: PRESETS.filter((p) => !p.isDark),
+    },
+    {
+      id: "dark",
+      label: t("深色", "Dark"),
+      presets: PRESETS.filter((p) => p.isDark),
+    },
+  ]);
 
   async function toggle() {
     open = !open;
@@ -51,8 +61,8 @@
   $effect(() => {
     if (!open) return;
     const onpointerdown = (e: PointerEvent) => {
-      const t = e.target as Node | null;
-      if (t && (pop?.contains(t) || trigger?.contains(t))) return;
+      const el = e.target as Node | null;
+      if (el && (pop?.contains(el) || trigger?.contains(el))) return;
       close(false);
     };
     const onkeydown = (e: KeyboardEvent) => {
@@ -63,8 +73,8 @@
     };
     // Focus moving elsewhere (Tab, a dialog opening) also closes it.
     const onfocusin = (e: FocusEvent) => {
-      const t = e.target as Node | null;
-      if (t && (pop?.contains(t) || trigger?.contains(t))) return;
+      const el = e.target as Node | null;
+      if (el && (pop?.contains(el) || trigger?.contains(el))) return;
       close(false);
     };
     const onblur = () => close(false);
@@ -87,8 +97,11 @@
     type="button"
     class="btn trigger"
     class:active={open}
-    title="Appearance — terminal colours and font"
-    aria-label="Appearance"
+    title={t(
+      "外观：语言、配色与字体",
+      "Appearance: language, colours and font",
+    )}
+    aria-label={t("外观", "Appearance")}
     aria-haspopup="dialog"
     aria-expanded={open}
     onclick={toggle}
@@ -117,18 +130,40 @@
       class="pop"
       bind:this={pop}
       role="dialog"
-      aria-label="Terminal appearance"
+      aria-label={t("外观", "Appearance")}
     >
       <header>
-        <span class="title">Terminal appearance</span>
-        <span class="sub">Applies to all terminals</span>
+        <span class="title">{t("外观", "Appearance")}</span>
+        <div
+          class="seg"
+          role="radiogroup"
+          aria-label={t("界面语言", "Interface language")}
+        >
+          {#each [["zh", "中文"], ["en", "English"]] as const as [id, name] (id)}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={i18n.lang === id}
+              class:on={i18n.lang === id}
+              onclick={() => void app.setLanguage(id)}
+            >
+              {name}
+            </button>
+          {/each}
+        </div>
       </header>
-      {#each groups as g (g.label)}
-        <div class="group" role="radiogroup" aria-label={`${g.label} themes`}>
+      <p class="sub">
+        {t(
+          "整个窗口跟随所选配色：终端用它的调色板，其余部分由它的背景和文字颜色调出。",
+          "The whole window follows the preset: terminals use its palette, the rest is mixed from its background and text colours.",
+        )}
+      </p>
+      {#each groups as g (g.id)}
+        <div class="group" role="radiogroup" aria-label={g.label}>
           <h3>{g.label}</h3>
           <div class="grid">
             {#each g.presets as p (p.id)}
-              {@const t = p.theme}
+              {@const th = p.theme}
               <button
                 type="button"
                 class="card"
@@ -140,20 +175,20 @@
               >
                 <span
                   class="preview mono"
-                  style:background={t.background}
-                  style:color={t.foreground}
+                  style:background={th.background}
+                  style:color={th.foreground}
                 >
                   <span class="line">
-                    <span style:color={t.blue}>~/src</span>
-                    <span style:color={t.green}>❯</span>
-                    ls<span class="cursor" style:background={t.cursor}></span>
+                    <span style:color={th.blue}>~/src</span>
+                    <span style:color={th.green}>❯</span>
+                    ls<span class="cursor" style:background={th.cursor}></span>
                   </span>
                   <span class="line">
-                    <span style:color={t.yellow}>4f2a9c1</span>
-                    <span style:color={t.red}>fix</span> ui
+                    <span style:color={th.yellow}>4f2a9c1</span>
+                    <span style:color={th.red}>fix</span> ui
                   </span>
                   <span class="chips" aria-hidden="true">
-                    {#each [t.red, t.green, t.yellow, t.blue, t.magenta, t.cyan] as c, i (i)}
+                    {#each [th.red, th.green, th.yellow, th.blue, th.magenta, th.cyan] as c, i (i)}
                       <span class="chip" style:background={c}></span>
                     {/each}
                   </span>
@@ -186,7 +221,7 @@
       {/each}
       <div class="fontrow">
         <label class="field">
-          <span class="flabel">Font</span>
+          <span class="flabel">{t("终端字体", "Terminal font")}</span>
           <select
             value={font}
             onchange={(e) =>
@@ -194,19 +229,21 @@
           >
             {#each fontChoices as f (f.id)}
               <option value={f.id} style:font-family={f.css}>
-                {f.name}{available.has(f.id) ? "" : " (not installed)"}
+                {f.name}{available.has(f.id)
+                  ? ""
+                  : t("（未安装）", " (not installed)")}
               </option>
             {/each}
           </select>
         </label>
         <div class="field">
-          <span class="flabel" id="fsize-label">Size</span>
+          <span class="flabel" id="fsize-label">{t("字号", "Size")}</span>
           <div class="stepper" role="group" aria-labelledby="fsize-label">
             <button
               type="button"
               class="btn step"
-              aria-label="Smaller"
-              title={`Smaller (${shortcut("−")})`}
+              aria-label={t("减小字号", "Smaller")}
+              title={`${t("减小字号", "Smaller")} (${shortcut("−")})`}
               disabled={size <= FONT_SIZE_MIN}
               onclick={() => app.bumpFontSize(-1)}
             >
@@ -216,8 +253,8 @@
             <button
               type="button"
               class="btn step"
-              aria-label="Larger"
-              title={`Larger (${shortcut("+")})`}
+              aria-label={t("增大字号", "Larger")}
+              title={`${t("增大字号", "Larger")} (${shortcut("+")})`}
               disabled={size >= FONT_SIZE_MAX}
               onclick={() => app.bumpFontSize(1)}
             >
@@ -227,8 +264,10 @@
         </div>
       </div>
       <p class="hint">
-        Only fonts installed on this computer are listed. {shortcut("0")} resets the
-        size.
+        {t(
+          `只列出这台电脑上已安装的字体。${shortcut("0")} 恢复默认字号。`,
+          `Only fonts installed on this computer are listed. ${shortcut("0")} resets the size.`,
+        )}
       </p>
     </div>
   {/if}
@@ -259,25 +298,54 @@
     padding: 12px 12px 14px;
     border: 1px solid var(--border-strong);
     border-radius: 10px;
-    background: var(--surface);
+    background: var(--float-bg);
     box-shadow:
-      0 12px 32px rgba(15, 18, 25, 0.16),
-      0 2px 6px rgba(15, 18, 25, 0.08);
+      0 12px 32px var(--shadow-color),
+      0 2px 6px var(--shadow-color);
   }
   header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 2px 4px;
+    padding: 0 2px 6px;
   }
   .title {
     font-weight: 600;
     font-size: 13px;
   }
   .sub {
+    margin: 0 2px 2px;
     color: var(--text-3);
     font-size: 11.5px;
+    line-height: 1.45;
+  }
+  /* Language: a two-way switch. */
+  .seg {
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 7px;
+    background: var(--grey-150);
+  }
+  .seg button {
+    height: 22px;
+    padding: 0 10px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text-2);
+    font-size: 12px;
+    cursor: default;
+  }
+  .seg button.on {
+    background: var(--float-bg);
+    color: var(--text-1);
+    font-weight: 500;
+    box-shadow: 0 1px 2px var(--shadow-color);
+  }
+  .seg button:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
   }
   h3 {
     margin: 8px 2px 6px;
@@ -298,14 +366,14 @@
     padding: 4px 4px 5px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: var(--surface);
+    background: transparent;
     color: var(--text-1);
     text-align: left;
     cursor: default;
   }
   .card:hover {
     border-color: var(--border-strong);
-    background: var(--surface-2);
+    background: var(--hover-veil);
   }
   .card.current {
     border-color: var(--accent);
@@ -321,8 +389,8 @@
     gap: 2px;
     padding: 6px 7px 7px;
     border-radius: 5px;
-    /* Keeps a white preview distinguishable from the white card. */
-    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.07);
+    /* Keeps a preview distinguishable from a card of the same colour. */
+    box-shadow: inset 0 0 0 1px var(--hover-veil);
     font-size: 10px;
     line-height: 13px;
     white-space: nowrap;

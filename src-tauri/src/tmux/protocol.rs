@@ -684,14 +684,22 @@ pub fn is_agent_id(s: &str) -> bool {
 pub fn start_dir_arg(cwd: &str) -> Result<Option<String>, String> {
     let d = cwd.trim();
     if d.chars().any(char::is_control) {
-        return Err("目录里有控制字符".into());
+        return Err(crate::lang::tr(
+            "目录里有控制字符",
+            "the directory contains a control character",
+        )
+        .into());
     }
     let d = match d {
         "" | "~" | "~/" => return Ok(None),
         _ => d.strip_prefix("~/").unwrap_or(d),
     };
     if d.starts_with('~') {
-        return Err("只支持 ~/（你自己的主目录）".into());
+        return Err(crate::lang::tr(
+            "只支持 ~/（你自己的主目录）",
+            "only ~/ (your own home directory) is supported",
+        )
+        .into());
     }
     // `#` starts a tmux format in `-c`.
     Ok(Some(quote(&d.replace('#', "##"))))

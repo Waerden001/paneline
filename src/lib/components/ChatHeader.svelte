@@ -1,5 +1,6 @@
 <script lang="ts">
   // The bar above a chat: who you are talking to, what it is doing, where it lives.
+  import { t } from "$lib/i18n.svelte";
   import type { Friend } from "$lib/api";
   import { app } from "$lib/stores/app.svelte";
   import { shortPath } from "$lib/friends";
@@ -23,7 +24,6 @@
   <Avatar
     name={friend.name}
     emoji={friend.avatar}
-    command={agent?.command ?? ""}
     size={32}
     dim={status === "offline"}
   />
@@ -33,15 +33,15 @@
       {#if status === "working"}
         <span class="status working">
           <span class="typing" aria-hidden="true"><i></i><i></i><i></i></span>
-          工作中
+          {t("工作中", "Working")}
         </span>
       {:else if status === "offline"}
-        <span class="status offline">离线</span>
+        <span class="status offline">{t("离线", "Offline")}</span>
       {:else}
-        <span class="status waiting">等待你</span>
+        <span class="status waiting">{t("等待你", "Waiting for you")}</span>
       {/if}
-      {#if friend.pinned}<span class="mark">置顶</span>{/if}
-      {#if friend.muted}<span class="mark">免打扰</span>{/if}
+      {#if friend.pinned}<span class="mark">{t("置顶", "Pinned")}</span>{/if}
+      {#if friend.muted}<span class="mark">{t("免打扰", "Muted")}</span>{/if}
     </div>
     <div class="line2">
       <span class="host">{app.hostName(friend.hostId)}</span>
@@ -51,13 +51,21 @@
       {/if}
       {#if friend.name !== friend.key}
         <span class="dot">·</span>
-        <span class="mono" title="tmux 会话（组）名">{friend.key}</span>
+        <span
+          class="mono"
+          title={t("tmux 会话（组）名", "tmux session (group) name")}
+        >
+          {friend.key}
+        </span>
       {/if}
       {#each groups as g (g.id)}
         <button
           type="button"
           class="group"
-          title={`群组 ${g.name}：在好友列表中查看`}
+          title={t(
+            `群组 ${g.name}：在好友列表中查看`,
+            `Group ${g.name}: show it in the friend list`,
+          )}
           onclick={() => (app.filter = { kind: "group", id: g.id })}
         >
           {g.name}
@@ -68,8 +76,8 @@
   <button
     type="button"
     class="more"
-    title="更多操作"
-    aria-label={`${friend.name} 的更多操作`}
+    title={t("更多操作", "More")}
+    aria-label={t(`${friend.name} 的更多操作`, `More for ${friend.name}`)}
     aria-haspopup="menu"
     onmousedown={(e) => e.preventDefault()}
     onclick={menu}
@@ -92,7 +100,6 @@
     padding: 0 12px 0 16px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
-    --avatar-ring: var(--surface);
   }
   .who {
     flex: 1;
@@ -126,7 +133,7 @@
     font-size: 11.5px;
   }
   .status.working {
-    color: #17733d;
+    color: var(--ok-text);
   }
   .status.waiting {
     color: var(--text-3);

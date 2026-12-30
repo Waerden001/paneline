@@ -66,7 +66,10 @@ export interface Settings {
   terminalFont: string | null;
   /** Terminal font size in points (10–20); null = default. */
   terminalFontSize: number | null;
+  /** Interface language; null = Chinese (the default). */
+  language: Language | null;
 }
+export type Language = "zh" | "en";
 export interface PaneInfo {
   id: string;
   index: number;
@@ -353,6 +356,12 @@ export const api = {
     invoke<void>("set_tray_status", { connected, total }),
   setTerminalFont: (font: string | null, size: number | null) =>
     invoke<Settings>("set_terminal_font", { font, size }),
+  /**
+   * Interface language (null = the default, Chinese). The backend's own messages (validation
+   * errors, the tray menu, the local host's name) follow it too.
+   */
+  setLanguage: (language: Language | null) =>
+    invoke<Settings>("set_language", { language }),
   /**
    * `attachOnly`: fail when the session doesn't exist instead of creating it (chats with
    * friends: a vanished agent must not come back as an empty shell).

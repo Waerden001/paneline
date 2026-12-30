@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import type { ConnTarget, TestResult } from "$lib/api";
   import ErrorView from "./ErrorView.svelte";
 
@@ -24,32 +25,40 @@
   <div>
     <div class="ok-title" class:warn={!tmuxOk}>
       {!result.tmuxVersion
-        ? "Connected, but tmux is missing"
+        ? t("已连上，但没有 tmux", "Connected, but tmux is missing")
         : tmuxOk
-          ? "Connection works"
-          : "Connected, but tmux is too old"}
+          ? t("连接正常", "Connection works")
+          : t("已连上，但 tmux 太旧", "Connected, but tmux is too old")}
     </div>
     <dl class="result">
-      <dt>Latency</dt>
+      <dt>{t("延迟", "Latency")}</dt>
       <dd>{result.latencyMs != null ? `${result.latencyMs} ms` : "—"}</dd>
-      <dt>OS</dt>
+      <dt>{t("系统", "OS")}</dt>
       <dd>{result.os ?? "—"}</dd>
       <dt>tmux</dt>
       <dd class:missing={!tmuxOk}>
         {result.tmuxVersion
           ? tmuxOk
             ? result.tmuxVersion
-            : `${result.tmuxVersion} — PaneLine needs tmux 3.0 or newer`
-          : "not found — tmux 3.x is required"}
+            : t(
+                `${result.tmuxVersion} — PaneLine 需要 tmux 3.0 或更新的版本`,
+                `${result.tmuxVersion} — PaneLine needs tmux 3.0 or newer`,
+              )
+          : t("未找到 — 需要 tmux 3.x", "not found — tmux 3.x is required")}
       </dd>
       <dt>claude</dt>
       <dd class:dim={!result.claudeVersion}>
-        {result.claudeVersion ?? "not installed"}
+        {result.claudeVersion ?? t("未安装", "not installed")}
       </dd>
     </dl>
   </div>
 {:else}
-  <ErrorView title="Connection failed" text={result.error} {target} {hostId} />
+  <ErrorView
+    title={t("连接失败", "Connection failed")}
+    text={result.error}
+    {target}
+    {hostId}
+  />
 {/if}
 
 <style>

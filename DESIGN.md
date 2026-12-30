@@ -160,6 +160,14 @@ cd .. && scripts/check-mac.sh    # type-check and lint the Tauri layer for macOS
 scripts/check-win.sh             # the same for Windows
 ```
 
+### Languages
+
+Chinese (default) and English, chosen in the appearance popover and stored as
+`settings.language`. The UI words its own texts (`src/lib/i18n.svelte.ts`, `t(zh, en)` at each
+string). The backend words only a few (`lang.rs`): validation errors of the address book, new
+agents, forwarding and draft files, the tray menu and the local host's name; `set_language`
+switches them and re-labels the tray. What ssh and tmux say is shown as it arrives.
+
 ### Platforms and releases
 
 macOS and Windows. Platform differences live in a few places: `src/lib/platform.ts` (the

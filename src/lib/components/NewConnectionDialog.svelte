@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n, t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import type { ConnTarget, TestResult } from "$lib/api";
   import { api } from "$lib/backend";
@@ -54,8 +55,8 @@
     else hostInput?.focus();
   }
 
-  function showTab(t: "form" | "paste") {
-    tab = t;
+  function showTab(which: "form" | "paste") {
+    tab = which;
     void focusTab();
   }
 
@@ -102,18 +103,18 @@
     parsing = true;
     parseError = null;
     try {
-      const t = await api.parseSshCommand(cmdline);
-      if (t.kind === "alias") {
-        host = t.alias;
+      const tg = await api.parseSshCommand(cmdline);
+      if (tg.kind === "alias") {
+        host = tg.alias;
         user = port = identityFile = proxyJump = "";
         options = [];
-      } else if (t.kind === "manual") {
-        host = t.host;
-        user = t.user ?? "";
-        port = t.port != null ? String(t.port) : "";
-        identityFile = t.identityFile ?? "";
-        proxyJump = t.proxyJump ?? "";
-        options = t.options;
+      } else if (tg.kind === "manual") {
+        host = tg.host;
+        user = tg.user ?? "";
+        port = tg.port != null ? String(tg.port) : "";
+        identityFile = tg.identityFile ?? "";
+        proxyJump = tg.proxyJump ?? "";
+        options = tg.options;
       }
       if (!name.trim()) name = host;
       test = null;
@@ -176,8 +177,12 @@
 >
   <div class="panel">
     <header>
-      <h2>New connection</h2>
-      <div class="tabs" role="tablist" aria-label="Input method">
+      <h2>{t("新建连接", "New connection")}</h2>
+      <div
+        class="tabs"
+        role="tablist"
+        aria-label={t("填写方式", "Input method")}
+      >
         <button
           type="button"
           role="tab"
@@ -185,7 +190,7 @@
           class:on={tab === "form"}
           onclick={() => showTab("form")}
         >
-          Form
+          {t("表单", "Form")}
         </button>
         <button
           type="button"
@@ -194,7 +199,7 @@
           class:on={tab === "paste"}
           onclick={() => showTab("paste")}
         >
-          Paste command
+          {t("粘贴命令", "Paste command")}
         </button>
       </div>
     </header>
@@ -202,7 +207,7 @@
     {#if tab === "paste"}
       <div class="body">
         <label class="field">
-          <span>ssh command</span>
+          <span>{t("ssh 命令", "ssh command")}</span>
           <textarea
             class="input mono"
             bind:this={cmdInput}
@@ -219,15 +224,19 @@
             }}></textarea>
         </label>
         <p class="hint">
-          Understands <code>-p -i -l -J</code> and allow-listed <code>-o</code> options.
-          Remote commands aren’t allowed.
+          {#if i18n.lang === "en"}
+            Understands <code>-p -i -l -J</code> and allow-listed
+            <code>-o</code> options. Remote commands aren’t allowed.
+          {:else}
+            支持 <code>-p -i -l -J</code> 和白名单内的 <code>-o</code> 选项，不能带远程命令。
+          {/if}
         </p>
         {#if parseError}
           <pre class="parse-error">{parseError}</pre>
         {/if}
         <div class="row end">
           <button type="button" class="btn" onclick={() => (open = false)}>
-            Cancel
+            {t("取消", "Cancel")}
           </button>
           <button
             type="button"
@@ -235,7 +244,7 @@
             onclick={parse}
             disabled={parsing || !cmdline.trim()}
           >
-            {parsing ? "Parsing…" : "Fill form"}
+            {parsing ? t("解析中…", "Parsing…") : t("填入表单", "Fill form")}
           </button>
         </div>
       </div>
@@ -243,16 +252,16 @@
       <form class="body" onsubmit={save}>
         <div class="grid">
           <label class="field span2">
-            <span>Name</span>
+            <span>{t("名字", "Name")}</span>
             <input
               class="input"
               bind:value={name}
-              placeholder={host || "My server"}
+              placeholder={host || t("我的服务器", "My server")}
               autocomplete="off"
             />
           </label>
           <label class="field">
-            <span>Host</span>
+            <span>{t("主机", "Host")}</span>
             <input
               class="input mono"
               bind:this={hostInput}
@@ -264,17 +273,17 @@
             />
           </label>
           <label class="field">
-            <span>User</span>
+            <span>{t("用户", "User")}</span>
             <input
               class="input mono"
               bind:value={user}
-              placeholder="default"
+              placeholder={t("默认", "default")}
               spellcheck="false"
               autocomplete="off"
             />
           </label>
           <label class="field">
-            <span>Port</span>
+            <span>{t("端口", "Port")}</span>
             <input
               class="input mono"
               bind:value={port}
@@ -285,17 +294,17 @@
             />
           </label>
           <label class="field">
-            <span>Jump host</span>
+            <span>{t("跳板机", "Jump host")}</span>
             <input
               class="input mono"
               bind:value={proxyJump}
-              placeholder="none"
+              placeholder={t("无", "none")}
               spellcheck="false"
               autocomplete="off"
             />
           </label>
           <label class="field span2">
-            <span>Identity file</span>
+            <span>{t("密钥文件", "Identity file")}</span>
             <input
               class="input mono"
               bind:value={identityFile}
@@ -313,7 +322,7 @@
                 -o {k}={v}
                 <button
                   type="button"
-                  aria-label="Remove option"
+                  aria-label={t("移除这个选项", "Remove option")}
                   onclick={() => options.splice(i, 1)}
                 >
                   ✕
@@ -324,11 +333,16 @@
         {/if}
 
         {#if !portValid}<p class="field-error">
-            Port must be a number between 1 and 65535.
+            {t(
+              "端口必须是 1 到 65535 之间的数字。",
+              "Port must be a number between 1 and 65535.",
+            )}
           </p>{/if}
 
         {#if testing}
-          <p class="hint">Running an ssh round trip…</p>
+          <p class="hint">
+            {t("正在做一次 ssh 往返…", "Running an ssh round trip…")}
+          </p>
         {:else if test}
           <TestResultView result={test} target={target()} />
         {/if}
@@ -341,14 +355,14 @@
             onclick={runTest}
             disabled={!valid || testing}
           >
-            {testing ? "Testing…" : "Test"}
+            {testing ? t("测试中…", "Testing…") : t("测试", "Test")}
           </button>
           <div class="spacer"></div>
           <button type="button" class="btn" onclick={() => (open = false)}>
-            Cancel
+            {t("取消", "Cancel")}
           </button>
           <button type="submit" class="btn primary" disabled={!valid || saving}>
-            Save
+            {t("保存", "Save")}
           </button>
         </div>
       </form>
@@ -362,12 +376,12 @@
     border: 1px solid var(--border-strong);
     border-radius: 12px;
     width: min(520px, calc(100vw - 48px));
-    background: var(--surface);
+    background: var(--float-bg);
     color: var(--text-1);
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+    box-shadow: 0 12px 32px var(--shadow-color);
   }
   dialog::backdrop {
-    background: rgba(15, 23, 42, 0.18);
+    background: var(--overlay);
   }
   .panel {
     display: flex;
@@ -451,8 +465,8 @@
     padding: 10px 12px;
     border: 1px solid color-mix(in srgb, var(--red) 25%, var(--border));
     border-radius: var(--radius);
-    background: color-mix(in srgb, var(--red) 4%, white);
-    color: #a32626;
+    background: var(--err-bg);
+    color: var(--err-text);
     font-family: var(--mono);
     font-size: 12px;
     white-space: pre-wrap;

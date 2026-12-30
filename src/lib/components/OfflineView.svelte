@@ -1,6 +1,7 @@
 <script lang="ts">
   // The main area for a friend without a chat connection: its host can't be reached, its
   // session is gone, or the connection was dismissed.
+  import { t } from "$lib/i18n.svelte";
   import type { Friend } from "$lib/api";
   import { api } from "$lib/backend";
   import { app } from "$lib/stores/app.svelte";
@@ -21,10 +22,12 @@
 <div class="page">
   <div class="card">
     {#if !host}
-      <h2>找不到这位好友的主机</h2>
+      <h2>{t("找不到这位好友的主机", "This friend’s host is gone")}</h2>
       <p>
-        主机 “{friend.hostId}” 已不在主机列表里（可能从 ~/.ssh/config
-        或已保存的连接中删掉了）。会话本身不受影响；把主机加回来，或删除这位好友。
+        {t(
+          `主机 “${friend.hostId}” 已不在主机列表里（可能从 ~/.ssh/config 或已保存的连接中删掉了）。会话本身不受影响；把主机加回来，或删除这位好友。`,
+          `Host “${friend.hostId}” is no longer in the host list (it may have been removed from ~/.ssh/config or from the saved connections). The session itself is untouched: add the host back, or remove this friend.`,
+        )}
       </p>
       <div class="row">
         <button
@@ -32,38 +35,53 @@
           class="btn"
           onclick={() => (app.dialog = { kind: "remove", friendId: friend.id })}
         >
-          删除好友…
+          {t("删除好友…", "Remove friend…")}
         </button>
         <button
           type="button"
           class="btn primary"
           onclick={() => (app.view = { kind: "hosts", hostId: null })}
         >
-          管理主机
+          {t("管理主机", "Manage hosts")}
         </button>
       </div>
     {:else if agent}
-      <h2>未连接</h2>
-      <p>{friend.name} 的会话还在 {hostName} 上运行。</p>
+      <h2>{t("未连接", "Not connected")}</h2>
+      <p>
+        {t(
+          `${friend.name} 的会话还在 ${hostName} 上运行。`,
+          `${friend.name}’s session is still running on ${hostName}.`,
+        )}
+      </p>
       <div class="row">
         <button
           type="button"
           class="btn primary"
           onclick={() => app.ensureChat(friend, true)}
         >
-          连接
+          {t("连接", "Connect")}
         </button>
       </div>
     {:else if !link || link.status === "connecting"}
       <h2>
-        <span class="spinner" aria-hidden="true"></span>正在连接 {hostName}…
+        <span class="spinner" aria-hidden="true"></span>{t(
+          `正在连接 ${hostName}…`,
+          `Connecting to ${hostName}…`,
+        )}
       </h2>
-      <p>连上主机后，这里会显示 {friend.name} 的聊天。</p>
-    {:else if link.status === "error"}
-      <h2>无法连接 {hostName}</h2>
       <p>
-        {friend.name}
-        所在的主机现在连不上。它的会话不受影响；PaneLine 会一直重试，连上后自动恢复。
+        {t(
+          `连上主机后，这里会显示 ${friend.name} 的聊天。`,
+          `${friend.name}’s chat will appear here once the host is reached.`,
+        )}
+      </p>
+    {:else if link.status === "error"}
+      <h2>{t(`无法连接 ${hostName}`, `Can’t reach ${hostName}`)}</h2>
+      <p>
+        {t(
+          `${friend.name} 所在的主机现在连不上。它的会话不受影响；PaneLine 会一直重试，连上后自动恢复。`,
+          `The host ${friend.name} lives on can’t be reached right now. Its session is unaffected; PaneLine keeps retrying and picks up by itself.`,
+        )}
       </p>
       <ErrorView
         alert={false}
@@ -77,17 +95,19 @@
           class="btn"
           onclick={() => (app.view = { kind: "hosts", hostId: host.id })}
         >
-          查看主机
+          {t("查看主机", "Show host")}
         </button>
         <button type="button" class="btn primary" onclick={retry}>
-          立即重试
+          {t("立即重试", "Retry now")}
         </button>
       </div>
     {:else}
-      <h2>会话已结束</h2>
+      <h2>{t("会话已结束", "Session ended")}</h2>
       <p>
-        {hostName} 上已经没有会话 “{friend.key}”。它可能被结束了，或者主机重启过。
-        同名会话重新出现时，这位好友会自动恢复。
+        {t(
+          `${hostName} 上已经没有会话 “${friend.key}”。它可能被结束了，或者主机重启过。同名会话重新出现时，这位好友会自动恢复。`,
+          `There is no session “${friend.key}” on ${hostName} any more. It may have been ended, or the host restarted. If a session of that name comes back, so does this friend.`,
+        )}
       </p>
       <div class="row">
         <button
@@ -95,9 +115,11 @@
           class="btn"
           onclick={() => (app.dialog = { kind: "remove", friendId: friend.id })}
         >
-          删除好友…
+          {t("删除好友…", "Remove friend…")}
         </button>
-        <button type="button" class="btn" onclick={retry}>刷新</button>
+        <button type="button" class="btn" onclick={retry}>
+          {t("刷新", "Refresh")}
+        </button>
       </div>
     {/if}
   </div>

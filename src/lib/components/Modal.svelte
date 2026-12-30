@@ -53,12 +53,12 @@
     border-radius: 12px;
     width: min(var(--width), calc(100vw - 48px));
     max-height: calc(100vh - 64px);
-    background: var(--surface);
+    background: var(--float-bg);
     color: var(--text-1);
-    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+    box-shadow: 0 12px 32px var(--shadow-color);
   }
   dialog::backdrop {
-    background: rgba(15, 23, 42, 0.18);
+    background: var(--overlay);
   }
   dialog[open] {
     display: flex;

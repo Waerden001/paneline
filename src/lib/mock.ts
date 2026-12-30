@@ -8,7 +8,7 @@
 // Forwarding: `deliver` answers like the backend (builder is at a permission prompt and
 // refuses until a key is pressed in its chat; a shell refuses; the others take the message),
 // two draft files can be read, and `window.__plMock.emitCard(e)` plays an agent's
-// `paneline send`. The saved outbox is cleared on every load unless the URL has `mockKeep`.
+// `paneline send` (`window.__plMock.restores()` counts the UI's restore requests). The saved outbox is cleared on every load unless the URL has `mockKeep`.
 //
 // `?mockView=<name>` (see MOCK_VIEWS / runScenario below) puts the UI into one specific state so
 // every screen can be screenshotted with headless Chrome, which can't click.
@@ -24,6 +24,7 @@ import type {
   HostDetails,
   HostEntry,
   HostRef,
+  Language,
   LayoutEvent,
   NewFriend,
   OutputEvent,
@@ -233,7 +234,10 @@ export function createMockBackend(): { api: Api; events: Events } {
         } catch {
           // storage unavailable: nothing to clear
         }
-    (window as unknown as Record<string, unknown>).__plMock = { emitCard };
+    (window as unknown as Record<string, unknown>).__plMock = {
+      emitCard,
+      restores: () => restoreRequests,
+    };
   }
   function on<T>(set: Set<Listener<T>>, cb: Listener<T>) {
     set.add(cb);
@@ -279,6 +283,12 @@ export function createMockBackend(): { api: Api; events: Events } {
     terminalTheme: savedTheme,
     terminalFont: null,
     terminalFontSize: null,
+    // `?lang=en` starts in English (for screenshots).
+    language:
+      typeof location !== "undefined" &&
+      new URLSearchParams(location.search).get("lang") === "en"
+        ? "en"
+        : null,
   };
   const copySettings = (): Settings => ({
     ...settings,
@@ -496,7 +506,7 @@ export function createMockBackend(): { api: Api; events: Events } {
       hostId: "ssh:devbox",
       id: "20261229-231502-b7",
       from: "planner",
-      to: "Model-Deploy",
+      to: "Builder",
       source: `${DRAFTS_DIR}/builder-release-checklist.md`,
       body: DRAFT_FILES[`${DRAFTS_DIR}/builder-release-checklist.md`],
     },
@@ -582,7 +592,7 @@ export function createMockBackend(): { api: Api; events: Events } {
   const copyBook = (): Book => JSON.parse(JSON.stringify(book));
   const drafts: Record<string, string> = {};
   const draftFor = fid("etl");
-  if (draftFor) drafts[draftFor] = "下一步先把 10 月的 pcap 回测补齐，";
+  if (draftFor) drafts[draftFor] = "下一步先把 10 月的导入补齐，";
   let groupSeq = 10;
 
   const links = new Map<string, MockLink>();
@@ -703,6 +713,12 @@ export function createMockBackend(): { api: Api; events: Events } {
     const e: OutputEvent = { connId: c.id, paneId: p.id, dataB64: b64(s) };
     listeners.output.forEach((cb) => cb(e));
   }
+  // What each pane was last drawn with: a real restore returns the pane's current screen, the
+  // mock replays this (a pane is restored again whenever its size changes).
+  const screens = new Map<string, { data: string; x: number; y: number }>();
+  /** Restores asked for by the UI, for tests (`window.__plMock.restores()`). */
+  let restoreRequests = 0;
+
   function restore(
     c: MockConn,
     p: MockPane,
@@ -710,6 +726,7 @@ export function createMockBackend(): { api: Api; events: Events } {
     cursorX: number,
     cursorY: number,
   ) {
+    screens.set(`${c.id}/${p.id}`, { data, x: cursorX, y: cursorY });
     const e: RestoreEvent = {
       connId: c.id,
       paneId: p.id,
@@ -892,7 +909,15 @@ export function createMockBackend(): { api: Api; events: Events } {
   const targetName = (t: ConnTarget) =>
     t.kind === "alias" ? t.alias : t.kind === "local" ? "local" : t.host;
   const hostEntries = (): HostEntry[] => [
-    ...(view === "noHosts" ? [] : [localHost]),
+    // Like the backend, the local host's name follows the language.
+    ...(view === "noHosts"
+      ? []
+      : [
+          {
+            ...localHost,
+            name: settings.language === "en" ? "This computer" : "本机",
+          },
+        ]),
     ...sshConfigHosts,
     ...saved.map((s): HostEntry => ({
       id: s.id,
@@ -1334,6 +1359,13 @@ export function createMockBackend(): { api: Api; events: Events } {
       settings = { ...settings, terminalTheme: id };
       return copySettings();
     },
+    setLanguage: async (language: Language | null) => {
+      await delay(40);
+      if (language !== null && language !== "zh" && language !== "en")
+        throw `invalid language: ${JSON.stringify(language)}`;
+      settings = { ...settings, language };
+      return copySettings();
+    },
     setTrayStatus: async () => {},
     notify: async (title: string, body: string) => {
       console.info(`[notify] ${title}: ${body}`);
@@ -1625,13 +1657,11 @@ export function createMockBackend(): { api: Api; events: Events } {
     },
     requestRestore: async (connId, paneId) => {
       const { c, p } = find(connId, paneId);
-      restore(
-        c,
-        p,
-        p.alternate ? vimScreen(c) : PROMPT,
-        p.alternate ? 0 : PROMPT_W,
-        0,
-      );
+      restoreRequests++;
+      const last = screens.get(`${c.id}/${p.id}`);
+      if (p.alternate) restore(c, p, vimScreen(c), 0, 0);
+      else if (last) restore(c, p, last.data, last.x, last.y);
+      else restore(c, p, PROMPT, PROMPT_W, 0);
     },
   };
 
@@ -1666,9 +1696,10 @@ async function waitFor<T>(
   }
 }
 
+/** The enabled button labelled `text`: "中文|English", whichever the UI shows. */
 const buttonByText = (text: string, root: ParentNode = document) =>
   Array.from(root.querySelectorAll("button")).find(
-    (b) => b.textContent?.trim() === text && !b.disabled,
+    (b) => text.split("|").includes(b.textContent?.trim() ?? "") && !b.disabled,
   );
 
 async function click(text: string, root?: ParentNode) {
@@ -1716,7 +1747,7 @@ export async function runScenario(): Promise<void> {
     case "hostDetails":
     case "testOk":
       hostsPage("ssh:devbox");
-      if (view === "testOk") await click("Test");
+      if (view === "testOk") await click("测试|Test");
       return;
     case "sessions":
     case "sessionsKill":
@@ -1729,7 +1760,7 @@ export async function runScenario(): Promise<void> {
             (r) => r.querySelector(".sess-name")?.textContent === "scratch",
           ),
         );
-        await click("Kill", row);
+        await click("结束|End", row);
       }
       return;
     case "sessionsEmpty":
@@ -1763,7 +1794,7 @@ export async function runScenario(): Promise<void> {
     case "gitConnect":
     case "gitHostDetails": {
       hostsPage(`ssh:${GIT_HOST}`);
-      await click("Load sessions");
+      await click("加载会话|Load sessions");
       if (view === "gitHostDetails")
         (
           await waitFor(() =>
@@ -1777,7 +1808,7 @@ export async function runScenario(): Promise<void> {
       return;
     case "testError":
       hostsPage("saved-1");
-      await click("Test");
+      await click("测试|Test");
       return;
     case "resolveError":
       hostsPage("ssh:broken");
@@ -1789,18 +1820,18 @@ export async function runScenario(): Promise<void> {
       app.dialog = { kind: "newConnection" };
       const d = await dialog();
       if (view === "newConnectionPaste") {
-        await click("Paste command", d);
+        await click("粘贴命令|Paste command", d);
         fill(
           await waitFor(() => d.querySelector("textarea")),
           "ssh -X -p 2222 deploy@staging.example.internal uptime",
         );
-        await click("Fill form", d);
+        await click("填入表单|Fill form", d);
       } else if (view === "newConnectionTest") {
         const inputs = d.querySelectorAll<HTMLInputElement>("input");
         fill(inputs[1], "staging.example.internal");
         fill(inputs[2], "deploy");
         fill(inputs[4], "bastion");
-        await click("Test", d);
+        await click("测试|Test", d);
       }
       return;
     }
@@ -1832,7 +1863,7 @@ export async function runScenario(): Promise<void> {
         document.querySelector<HTMLInputElement>(".chatlist .search input"),
       );
       input.focus();
-      fill(input, "deploy");
+      fill(input, "er");
       return;
     }
     case "friendMenu":
@@ -1891,7 +1922,9 @@ export async function runScenario(): Promise<void> {
             document.querySelectorAll<HTMLButtonElement>(
               ".outbox header button",
             ),
-          ).find((b) => b.textContent?.includes("全部发送") && !b.disabled),
+          ).find(
+            (b) => /全部发送|Send all/.test(b.textContent ?? "") && !b.disabled,
+          ),
         );
         all.click();
       }
@@ -1974,7 +2007,7 @@ export async function runScenario(): Promise<void> {
       (
         await waitFor(() =>
           document.querySelector<HTMLButtonElement>(
-            '.chatlist button[aria-label="Appearance"]',
+            ".chatlist footer .trigger",
           ),
         )
       ).click();

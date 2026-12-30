@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from "$lib/i18n.svelte";
   import { untrack } from "svelte";
   import { api } from "$lib/backend";
   import { activePane, app, errText, type Conn } from "$lib/stores/app.svelte";
@@ -16,6 +17,11 @@
   // the connecting / waiting states) takes the preset's colours, so there is no frame around it.
   const colors = $derived(app.termPreset.theme);
 
+  // Below this the area is mid-animation (a window being maximised or restored passes through
+  // odd sizes) or squeezed: tmux is not asked to follow, the programs there would rewrap for it.
+  const MIN_COLS = 20;
+  const MIN_ROWS = 5;
+
   /** Measure the area, request the client size (debounced) and size the terminal to the pane. */
   function fit() {
     if (!container || !connId || !paneId) return;
@@ -31,13 +37,20 @@
       dims.rows < 1
     )
       return;
-    app.requestResize(connId, dims.cols, dims.rows);
+    if (dims.cols >= MIN_COLS && dims.rows >= MIN_ROWS)
+      app.requestResize(connId, dims.cols, dims.rows);
     // tmux decides the pane size (splits, other clients); mirror it so wrapping matches.
     const p = pane;
     const cols = p && p.width > 0 ? p.width : dims.cols;
     const rows = p && p.height > 0 ? p.height : dims.rows;
-    if (entry.term.cols !== cols || entry.term.rows !== rows)
-      entry.term.resize(cols, rows);
+    // A size change makes the terminal's copy of the pane diverge from tmux's (each reflows its
+    // own way): once the size settles the pane is redrawn from tmux.
+    const id = connId;
+    const pid = paneId;
+    terminals.resize(entry, cols, rows, () => {
+      if (app.byId(id)?.status === "connected")
+        api.requestRestore(id, pid).catch(() => {});
+    });
   }
 
   // Attach (lazily create) the active pane's terminal.
@@ -48,9 +61,12 @@
     const pid = paneId;
     untrack(() => {
       const { entry, needsRestore } = terminals.attach(id, pid, el);
-      if (needsRestore)
-        api.requestRestore(id, pid).catch((e) => app.flash(errText(e)));
+      // Size it first, so the redraw is laid out for the pane's size; a pane coming into view
+      // is redrawn now rather than after the settle delay of a live resize.
       fit();
+      const resized = terminals.cancelResync(id, pid);
+      if ((needsRestore || resized) && app.byId(id)?.status === "connected")
+        api.requestRestore(id, pid).catch((e) => app.flash(errText(e)));
       // The renderer measures cells asynchronously after open(); fit again once it has.
       requestAnimationFrame(() => fit());
       void document.fonts?.ready.then(() => fit());
@@ -105,15 +121,21 @@
       {#if conn.status === "connecting" || conn.status === "reconnecting"}
         <span class="spinner" aria-hidden="true"></span>
         <span>
-          {conn.status === "connecting" ? "正在连接" : "正在重新连接"}
-          {conn.label}…
+          {conn.status === "connecting"
+            ? t(`正在连接 ${conn.label}…`, `Connecting to ${conn.label}…`)
+            : t(
+                `正在重新连接 ${conn.label}…`,
+                `Reconnecting to ${conn.label}…`,
+              )}
         </span>
       {:else if conn.status === "error"}
-        <span>无法连接 {conn.label}。</span>
+        <span>
+          {t(`无法连接 ${conn.label}。`, `Can’t connect to ${conn.label}.`)}
+        </span>
       {:else if conn.status === "disconnected"}
-        <span>已断开。</span>
+        <span>{t("已断开。", "Disconnected.")}</span>
       {:else}
-        <span>等待 tmux…</span>
+        <span>{t("等待 tmux…", "Waiting for tmux…")}</span>
       {/if}
     </div>
   {/if}

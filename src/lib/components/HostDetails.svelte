@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { i18n, t } from "$lib/i18n.svelte";
   import { untrack } from "svelte";
   import type {
     HostDetails,
@@ -90,8 +91,8 @@
   );
 
   $effect(() => {
-    const t = setInterval(() => (now = Date.now() / 1000), 30_000);
-    return () => clearInterval(t);
+    const timer = setInterval(() => (now = Date.now() / 1000), 30_000);
+    return () => clearInterval(timer);
   });
 
   $effect(() => {
@@ -170,19 +171,30 @@
 
   function ago(unix: number): string {
     const d = Math.max(0, now - unix);
-    if (d < 45) return "just now";
-    if (d < 3600) return `${Math.max(1, Math.round(d / 60))} min ago`;
-    if (d < 86400) return `${Math.round(d / 3600)} h ago`;
-    if (d < 30 * 86400) return `${Math.round(d / 86400)} d ago`;
-    return new Date(unix * 1000).toLocaleDateString(undefined, {
+    if (d < 45) return t("刚刚", "just now");
+    if (d < 3600) {
+      const m = Math.max(1, Math.round(d / 60));
+      return t(`${m} 分钟前`, `${m} min ago`);
+    }
+    if (d < 86400) {
+      const h = Math.round(d / 3600);
+      return t(`${h} 小时前`, `${h} h ago`);
+    }
+    if (d < 30 * 86400) {
+      const days = Math.round(d / 86400);
+      return t(`${days} 天前`, `${days} d ago`);
+    }
+    return new Date(unix * 1000).toLocaleDateString(locale(), {
       year: "numeric",
       month: "short",
       day: "numeric",
     });
   }
-  const when = (unix: number) => new Date(unix * 1000).toLocaleString();
-  const plural = (n: number, word: string) =>
-    `${n} ${word}${n === 1 ? "" : "s"}`;
+  const locale = () => (i18n.lang === "en" ? "en" : "zh-CN");
+  const when = (unix: number) => new Date(unix * 1000).toLocaleString(locale());
+  /** "3 个窗口" / "3 windows". */
+  const windows = (n: number) =>
+    t(`${n} 个窗口`, `${n} ${n === 1 ? "window" : "windows"}`);
 
   function askKill(s: SessionInfo) {
     killError = null;
@@ -195,11 +207,20 @@
     if (!s) return "";
     const mine = !!ours(s.name);
     const others = s.attached - (mine ? 1 : 0);
-    let m = `This ends every program running in it (${plural(s.windows, "window")}): shells, editors, builds, Claude Code. It can’t be undone.`;
+    let m = t(
+      `会终止里面运行的所有程序（${windows(s.windows)}）：shell、编辑器、构建、Claude Code。无法撤销。`,
+      `This ends every program running in it (${windows(s.windows)}): shells, editors, builds, Claude Code. It can’t be undone.`,
+    );
     if (mine)
-      m += " PaneLine is connected to this session: that connection will end.";
+      m += t(
+        " PaneLine 正连着这个会话，这条连接也会结束。",
+        " PaneLine is connected to this session: that connection will end.",
+      );
     if (others > 0)
-      m += ` ${others === 1 ? "Another client is" : `${others} other clients are`} attached and will be detached.`;
+      m += t(
+        ` 另有 ${others} 个客户端连着它，会被断开。`,
+        ` ${others === 1 ? "Another client is" : `${others} other clients are`} attached and will be detached.`,
+      );
     return m;
   });
 
@@ -265,18 +286,21 @@
         <h1>{host.name}</h1>
         <p class="sub">
           {host.source === "sshConfig"
-            ? "From ~/.ssh/config"
+            ? t("来自 ~/.ssh/config", "From ~/.ssh/config")
             : host.source === "local"
-              ? "This machine’s own tmux (no ssh)"
-              : "Saved connection"}
+              ? t(
+                  "这台电脑自己的 tmux（不经 ssh）",
+                  "This computer’s own tmux (no ssh)",
+                )
+              : t("已保存的连接", "Saved connection")}
           {#if app.isHidden(host.id)}
-            · Hidden from the host list
+            · {t("已从主机列表中隐藏", "Hidden from the host list")}
             <button
               type="button"
               class="more inline"
               onclick={() => app.setHidden(host.id, false)}
             >
-              Unhide
+              {t("取消隐藏", "Unhide")}
             </button>
           {/if}
         </p>
@@ -288,28 +312,34 @@
     {:else if detailsError}
       <div class="resolve">
         <div class="resolve-title">
-          Couldn’t read this host’s ssh settings (ssh -G)
+          {t(
+            "读不到这台主机的 ssh 设置（ssh -G）",
+            "Couldn’t read this host’s ssh settings (ssh -G)",
+          )}
         </div>
         <pre class="resolve-error">{detailsError}</pre>
       </div>
     {:else}
       <dl class="details" class:loading={!details}>
-        <dt>Host</dt>
+        <dt>{t("主机名", "Host")}</dt>
         <dd>{details?.hostname ?? "…"}</dd>
-        <dt>User</dt>
+        <dt>{t("用户", "User")}</dt>
         <dd>{details?.user ?? "…"}</dd>
-        <dt>Port</dt>
+        <dt>{t("端口", "Port")}</dt>
         <dd>{details?.port ?? "…"}</dd>
-        <dt>Identity</dt>
+        <dt>{t("密钥", "Identity")}</dt>
         <dd>
           {#if details}
             {@const ids = details.identityFiles}
             {#if ids.length === 0}
               <span
                 class="muted"
-                title="No identity file is set or none of the configured files exist: ssh uses keys from ssh-agent and its default key files"
+                title={t(
+                  "没有设置密钥文件，或设置的文件都不存在：ssh 会使用 ssh-agent 里的密钥和默认的密钥文件",
+                  "No identity file is set or none of the configured files exist: ssh uses keys from ssh-agent and its default key files",
+                )}
               >
-                ssh-agent / defaults
+                {t("ssh-agent / 默认密钥", "ssh-agent / defaults")}
               </span>
             {:else}
               {#each showAllIds ? ids : ids.slice(0, IDS_SHOWN) as f (f)}<div
@@ -325,14 +355,17 @@
                   onclick={() => (showAllIds = !showAllIds)}
                 >
                   {showAllIds
-                    ? "Show fewer"
-                    : `+${ids.length - IDS_SHOWN} more`}
+                    ? t("收起", "Show fewer")
+                    : t(
+                        `还有 ${ids.length - IDS_SHOWN} 个`,
+                        `+${ids.length - IDS_SHOWN} more`,
+                      )}
                 </button>
               {/if}
             {/if}
           {:else}…{/if}
         </dd>
-        <dt>Jump host</dt>
+        <dt>{t("跳板机", "Jump host")}</dt>
         <dd>{details ? (details.proxyJump ?? "—") : "…"}</dd>
       </dl>
     {/if}
@@ -343,40 +376,50 @@
         class="btn"
         onclick={() => (app.dialog = { kind: "addFriends", hostId: host.id })}
       >
-        添加这台主机上的会话…
+        {t("添加这台主机上的会话…", "Add sessions from this host…")}
       </button>
       <div class="spacer"></div>
       {#if !local}
         <button type="button" class="btn" onclick={runTest} disabled={testing}>
-          {testing ? "Testing…" : "Test"}
+          {testing ? t("测试中…", "Testing…") : t("测试", "Test")}
         </button>
       {/if}
     </div>
 
     {#if testing}
       <p class="testing">
-        <span class="spinner" aria-hidden="true"></span>Running an ssh round
-        trip…
+        <span class="spinner" aria-hidden="true"></span>{t(
+          "正在做一次 ssh 往返…",
+          "Running an ssh round trip…",
+        )}
       </p>
     {:else if test}
       <TestResultView result={test} target={host.target} hostId={host.id} />
     {/if}
 
-    <section class="cli" aria-label="paneline 命令">
+    <section
+      class="cli"
+      aria-label={t("paneline 命令", "The paneline command")}
+    >
       <div class="cli-line">
-        <span class="cli-name">paneline 命令：</span>
+        <span class="cli-name">
+          {t("paneline 命令：", "The paneline command:")}
+        </span>
         {#if cli === "yes"}
-          <span class="cli-state ok">已安装</span>
+          <span class="cli-state ok">{t("已安装", "installed")}</span>
         {:else if cli === "no"}
-          <span class="cli-state">未安装</span>
+          <span class="cli-state">{t("未安装", "not installed")}</span>
         {:else if cli === "checking"}
           <span class="cli-state">
-            <span class="spinner sm" aria-hidden="true"></span>检查中…
+            <span class="spinner sm" aria-hidden="true"></span>{t(
+              "检查中…",
+              "checking…",
+            )}
           </span>
         {:else if cli === "error"}
-          <span class="cli-state bad">检查失败</span>
+          <span class="cli-state bad">{t("检查失败", "check failed")}</span>
         {:else}
-          <span class="cli-state">未检查</span>
+          <span class="cli-state">{t("未检查", "not checked")}</span>
         {/if}
         <div class="spacer"></div>
         {#if cli === "unknown" || cli === "error"}
@@ -386,7 +429,7 @@
             disabled={installing}
             onclick={checkCli}
           >
-            检查
+            {t("检查", "Check")}
           </button>
         {/if}
         {#if cli !== "checking"}
@@ -396,18 +439,29 @@
             disabled={installing}
             onclick={installCli}
           >
-            {installing ? "安装中…" : cli === "yes" ? "更新" : "安装"}
+            {installing
+              ? t("安装中…", "Installing…")
+              : cli === "yes"
+                ? t("更新", "Update")
+                : t("安装", "Install")}
           </button>
         {/if}
       </div>
       <p class="cli-hint">
-        装好后，这台主机上的 agent 可以运行 <code>
-          paneline send &lt;好友&gt; -f &lt;文件&gt;
-        </code> 把文稿备成一张待发送卡片；这条命令本身不会投递任何东西，仍由你在“待发送”里确认。
+        {#if i18n.lang === "en"}
+          Once installed, agents on this host can run <code>
+            paneline send &lt;friend&gt; -f &lt;file&gt;
+          </code> to prepare a draft as a card in To send. The command delivers nothing
+          itself: you still confirm each card there.
+        {:else}
+          装好后，这台主机上的 agent 可以运行 <code>
+            paneline send &lt;好友&gt; -f &lt;文件&gt;
+          </code> 把文稿备成一张待发送卡片；这条命令本身不会投递任何东西，仍由你在“待发送”里确认。
+        {/if}
       </p>
       {#if cliError}
         <ErrorView
-          title="paneline 命令"
+          title={t("paneline 命令", "The paneline command")}
           text={cliError}
           target={host.target}
           hostId={host.id}
@@ -417,7 +471,7 @@
 
     <section class="sessions" aria-labelledby="sessions-title">
       <div class="sec-head">
-        <h2 id="sessions-title">Sessions</h2>
+        <h2 id="sessions-title">{t("会话", "Sessions")}</h2>
         {#if sessions?.length}<span class="count">{sessions.length}</span>{/if}
         <div class="spacer"></div>
         {#if !notLoaded}
@@ -426,22 +480,28 @@
             class="refresh"
             onclick={loadSessions}
             disabled={sessionsLoading}
-            title="List the tmux sessions on this host again"
+            title={t(
+              "重新列出这台主机上的 tmux 会话",
+              "List the tmux sessions on this host again",
+            )}
           >
             {#if sessionsLoading}<span class="spinner sm" aria-hidden="true"
               ></span>{/if}
-            {sessionsLoading ? "Loading…" : "Refresh"}
+            {sessionsLoading ? t("加载中…", "Loading…") : t("刷新", "Refresh")}
           </button>
         {/if}
       </div>
 
       {#if sameAsTest}
         <p class="sess-empty">
-          Couldn’t list sessions: ssh failed with the error above.
+          {t(
+            "列不出会话：ssh 失败，原因见上。",
+            "Couldn’t list sessions: ssh failed with the error above.",
+          )}
         </p>
       {:else if sessionsError}
         <ErrorView
-          title="Couldn’t list sessions"
+          title={t("列不出会话", "Couldn’t list sessions")}
           text={sessionsError}
           target={host.target}
           hostId={host.id}
@@ -449,20 +509,29 @@
       {:else if notLoaded}
         <div
           class="sess-empty not-loaded"
-          title="Sessions are listed automatically once ssh has worked for this host"
+          title={t(
+            "ssh 在这台主机上成功过一次之后，会话会自动列出",
+            "Sessions are listed automatically once ssh has worked for this host",
+          )}
         >
-          <span>Not loaded yet</span>
+          <span>{t("还没有加载", "Not loaded yet")}</span>
           <button type="button" class="btn sm" onclick={loadSessions}>
-            Load sessions
+            {t("加载会话", "Load sessions")}
           </button>
         </div>
       {:else if sessions === null}
         <p class="testing">
-          <span class="spinner" aria-hidden="true"></span>Listing tmux sessions…
+          <span class="spinner" aria-hidden="true"></span>{t(
+            "正在列出 tmux 会话…",
+            "Listing tmux sessions…",
+          )}
         </p>
       {:else if sessions.length === 0}
         <p class="sess-empty">
-          No tmux sessions on this host. “新建好友” starts one.
+          {t(
+            "这台主机上没有 tmux 会话。用“新建好友”开一个。",
+            "No tmux sessions on this host. “New friend” starts one.",
+          )}
         </p>
       {:else}
         <ul class="sess-list" class:stale={sessionsLoading}>
@@ -475,27 +544,48 @@
                   <span class="sess-name mono" title={s.name}>{s.name}</span>
                   {#if mine}<span
                       class="tag pl"
-                      title="PaneLine is connected to this session"
+                      title={t(
+                        "PaneLine 正连着这个会话",
+                        "PaneLine is connected to this session",
+                      )}
                     >
                       PaneLine
                     </span>{/if}
                   {#if s.attached > 0}
                     <span
                       class="tag att"
-                      title={`${plural(s.attached, "client")} attached${mine ? " (incl. PaneLine)" : ""}`}
+                      title={t(
+                        `${s.attached} 个客户端连着${mine ? "（含 PaneLine）" : ""}`,
+                        `${s.attached} ${s.attached === 1 ? "client" : "clients"} attached${mine ? " (incl. PaneLine)" : ""}`,
+                      )}
                     >
-                      attached{s.attached > 1 ? ` · ${s.attached}` : ""}
+                      {t("已连接", "attached")}{s.attached > 1
+                        ? ` · ${s.attached}`
+                        : ""}
                     </span>
                   {/if}
                 </div>
                 <div class="sess-meta">
-                  {plural(s.windows, "window")} ·
-                  <span title={`Created ${when(s.created)}`}>
-                    created {ago(s.created)}
+                  {windows(s.windows)} ·
+                  <span
+                    title={t(
+                      `创建于 ${when(s.created)}`,
+                      `Created ${when(s.created)}`,
+                    )}
+                  >
+                    {t(`创建于 ${ago(s.created)}`, `created ${ago(s.created)}`)}
                   </span>
                   ·
-                  <span title={`Last activity ${when(s.activity)}`}>
-                    active {ago(s.activity)}
+                  <span
+                    title={t(
+                      `最近活动 ${when(s.activity)}`,
+                      `Last activity ${when(s.activity)}`,
+                    )}
+                  >
+                    {t(
+                      `活动于 ${ago(s.activity)}`,
+                      `active ${ago(s.activity)}`,
+                    )}
                   </span>
                 </div>
               </div>
@@ -503,21 +593,34 @@
                 type="button"
                 class="btn sm"
                 title={friend
-                  ? `打开与 “${friend.name}” 的聊天`
-                  : `把 “${s.name}” 加为好友并打开聊天`}
+                  ? t(
+                      `打开与 “${friend.name}” 的聊天`,
+                      `Open the chat with “${friend.name}”`,
+                    )
+                  : t(
+                      `把 “${s.name}” 加为好友并打开聊天`,
+                      `Add “${s.name}” as a friend and open its chat`,
+                    )}
                 disabled={connecting}
                 onclick={() => open(s.name)}
               >
-                {friend ? "打开" : "加为好友并打开"}
+                {friend
+                  ? t("打开", "Open")
+                  : t("加为好友并打开", "Add and open")}
               </button>
               <button
                 type="button"
                 class="btn sm kill"
-                title="Kill this session and every program in it"
+                title={t(
+                  "结束这个会话和里面的所有程序",
+                  "End this session and every program in it",
+                )}
                 disabled={killing !== null}
                 onclick={() => askKill(s)}
               >
-                {killing === s.name ? "Killing…" : "Kill"}
+                {killing === s.name
+                  ? t("结束中…", "Ending…")
+                  : t("结束", "End")}
               </button>
             </li>
           {/each}
@@ -525,7 +628,10 @@
       {/if}
       {#if killError}
         <ErrorView
-          title={`Couldn’t kill “${killError.name}”`}
+          title={t(
+            `没能结束 “${killError.name}”`,
+            `Couldn’t end “${killError.name}”`,
+          )}
           text={killError.text}
           target={host.target}
         />
@@ -536,9 +642,12 @@
 
 <ConfirmDialog
   bind:open={killOpen}
-  title={`Kill session “${killTarget?.name ?? ""}”?`}
+  title={t(
+    `结束会话 “${killTarget?.name ?? ""}”？`,
+    `End session “${killTarget?.name ?? ""}”?`,
+  )}
   message={killMessage}
-  confirmLabel="Kill session"
+  confirmLabel={t("结束会话", "End session")}
   destructive
   onconfirm={kill}
 />
@@ -606,7 +715,7 @@
     padding: 10px 12px;
     border: 1px solid color-mix(in srgb, var(--red) 22%, var(--border));
     border-radius: var(--radius);
-    background: color-mix(in srgb, var(--red) 4%, white);
+    background: var(--err-bg);
     color: var(--text-1);
     font-family: var(--mono);
     font-size: 12px;
@@ -686,7 +795,7 @@
     font-weight: 500;
   }
   .cli-state.ok {
-    color: #17733d;
+    color: var(--ok-text);
   }
   .cli-state.bad {
     color: var(--red);
@@ -787,7 +896,7 @@
     border-top: 1px solid var(--border);
   }
   .sess.mine {
-    background: color-mix(in srgb, var(--accent) 4%, white);
+    background: color-mix(in srgb, var(--accent) 4%, var(--surface));
     box-shadow: inset 2px 0 0 var(--accent);
   }
   .sess-info {
@@ -827,8 +936,8 @@
   }
   .tag.att {
     border-color: color-mix(in srgb, var(--green) 40%, var(--border));
-    background: color-mix(in srgb, var(--green) 9%, white);
-    color: #17733d;
+    background: var(--ok-bg);
+    color: var(--ok-text);
   }
   .sess-meta {
     color: var(--text-3);
@@ -848,7 +957,7 @@
   }
   .btn.kill:hover:not(:disabled) {
     border-color: color-mix(in srgb, var(--red) 45%, var(--border-strong));
-    background: color-mix(in srgb, var(--red) 6%, white);
+    background: var(--err-bg);
   }
   .spinner.sm {
     width: 10px;

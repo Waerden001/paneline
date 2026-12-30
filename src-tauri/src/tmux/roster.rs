@@ -9,6 +9,7 @@
 use super::client::{self, Conn};
 use super::{EventSink, protocol};
 use crate::error::{AppError, AppResult};
+use crate::lang::{english, tr};
 use crate::types::{
     AgentInfo, CardEvent, ConnStatus, ConnTarget, Delivery, EV_CARD, EV_ROSTER, EV_STATE, HostRef,
     LinkStatus, RosterEvent, StateEvent,
@@ -386,13 +387,25 @@ impl Roster {
         command: Option<&str>,
     ) -> AppResult<()> {
         if !protocol::is_valid_session(name) || name.starts_with('_') {
-            return Err(AppError::Invalid(format!(
-                "名字 {name:?} 不可用：只能用字母、数字、'-'、'.'、'_'，且不能以 '-' 或 '_' 开头"
-            )));
+            return Err(AppError::Invalid(if english() {
+                format!(
+                    "the name {name:?} can't be used: letters, digits, '-', '.', '_' only, not starting with '-' or '_'"
+                )
+            } else {
+                format!(
+                    "名字 {name:?} 不可用：只能用字母、数字、'-'、'.'、'_'，且不能以 '-' 或 '_' 开头"
+                )
+            }));
         }
         let command = command.map(str::trim).filter(|c| !c.is_empty());
         if command.is_some_and(|c| c.chars().any(char::is_control)) {
-            return Err(AppError::Invalid("启动命令里有控制字符".into()));
+            return Err(AppError::Invalid(
+                tr(
+                    "启动命令里有控制字符",
+                    "the command contains a control character",
+                )
+                .into(),
+            ));
         }
         let cwd = cwd.unwrap_or("").trim();
         protocol::start_dir_arg(cwd).map_err(AppError::Invalid)?; // validate before any round trip
@@ -414,9 +427,11 @@ impl Roster {
                 .any(|f| f == name)
         });
         if taken {
-            return Err(AppError::Invalid(format!(
-                "这台主机上已有名为 {name:?} 的会话"
-            )));
+            return Err(AppError::Invalid(if english() {
+                format!("a session named {name:?} already exists on this host")
+            } else {
+                format!("这台主机上已有名为 {name:?} 的会话")
+            }));
         }
 
         // `~` is resolved here, against the tmux server's HOME: tmux itself resolves a relative
@@ -500,7 +515,9 @@ impl Roster {
         check_sessions(std::slice::from_ref(&session.to_string()))?;
         let text = text.trim_end();
         if text.trim().is_empty() {
-            return Err(AppError::Invalid("没有可发送的内容".into()));
+            return Err(AppError::Invalid(
+                tr("没有可发送的内容", "there is nothing to send").into(),
+            ));
         }
         let sess = self.link(host_id)?.live()?;
         let fmt = ["#{pane_id}", "#{pane_in_mode}", "#{pane_current_command}"]

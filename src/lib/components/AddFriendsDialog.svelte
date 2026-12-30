@@ -1,6 +1,7 @@
 <script lang="ts">
-  // "添加已有会话": every tmux session (agent) on the watched hosts that isn't a friend yet.
+  // Add existing sessions ("添加已有会话"): every tmux session (agent) on the watched hosts that isn't a friend yet.
   // Pick any number and add them; another host can be brought in from the picker at the bottom.
+  import { t } from "$lib/i18n.svelte";
   import type { AgentInfo, HostEntry } from "$lib/api";
   import { app, errText } from "$lib/stores/app.svelte";
   import { agentSubtitle, shortPath } from "$lib/friends";
@@ -87,15 +88,15 @@
       if (!v && isOpen()) app.dialog = null;
     }
   }
-  title="添加已有会话"
+  title={t("添加已有会话", "Add existing sessions")}
   width={560}
   onopen={reset}
 >
   <input
     class="input"
     type="text"
-    placeholder="筛选：名字、目录、话题"
-    aria-label="筛选会话"
+    placeholder={t("筛选：名字、目录、话题", "Filter: name, directory, topic")}
+    aria-label={t("筛选会话", "Filter sessions")}
     spellcheck="false"
     autocomplete="off"
     bind:value={filter}
@@ -103,7 +104,10 @@
 
   {#if watched.length === 0}
     <p class="hint">
-      还没有可用的主机。从下面选一台主机开始监视，或到“管理主机”里添加并测试一台。
+      {t(
+        "还没有可用的主机。从下面选一台主机开始监视，或到“管理主机”里添加并测试一台。",
+        "No host is being watched yet. Pick one below to start watching it, or add and test one under “Manage hosts”.",
+      )}
     </p>
   {/if}
 
@@ -114,11 +118,15 @@
       <div class="host-head">
         <span class="host-name">{h.name}</span>
         {#if !r || r.status === "connecting"}
-          <span class="state"><span class="spinner"></span>正在连接…</span>
+          <span class="state">
+            <span class="spinner"></span>{t("正在连接…", "Connecting…")}
+          </span>
         {:else if r.status === "error"}
-          <span class="state bad">未连接</span>
+          <span class="state bad">{t("未连接", "Not reachable")}</span>
         {:else}
-          <span class="state">{list.length} 个可添加</span>
+          <span class="state">
+            {t(`${list.length} 个可添加`, `${list.length} to add`)}
+          </span>
         {/if}
         <span class="spacer"></span>
         {#if list.length > 1}
@@ -128,13 +136,13 @@
               checked={allPicked(h)}
               onchange={() => toggleAll(h)}
             />
-            全选
+            {t("全选", "All")}
           </label>
         {/if}
       </div>
       {#if r?.status === "error"}
         <ErrorView
-          title={`无法连接 ${h.name}`}
+          title={t(`无法连接 ${h.name}`, `Can’t reach ${h.name}`)}
           text={r.message}
           target={h.target}
           hostId={h.id}
@@ -143,10 +151,16 @@
         {#if list.length === 0}
           <p class="none">
             {q
-              ? "没有匹配的会话。"
+              ? t("没有匹配的会话。", "No session matches.")
               : app.agentsOn(h.id).length === 0
-                ? "这台主机上没有 tmux 会话。"
-                : "这台主机上的会话都已经是好友。"}
+                ? t(
+                    "这台主机上没有 tmux 会话。",
+                    "There are no tmux sessions on this host.",
+                  )
+                : t(
+                    "这台主机上的会话都已经是好友。",
+                    "Every session on this host is already a friend.",
+                  )}
           </p>
         {:else}
           <ul>
@@ -155,17 +169,25 @@
               <li>
                 <label class="agent" class:on={picked[id]}>
                   <input type="checkbox" bind:checked={picked[id]} />
-                  <Avatar name={a.key} command={a.command} size={32} />
+                  <Avatar name={a.key} size={32} />
                   <span class="text">
                     <span class="line1">
                       <span class="key">{a.key}</span>
-                      {#if a.working}<span class="tag">工作中</span>{/if}
+                      {#if a.working}<span class="tag">
+                          {t("工作中", "Working")}
+                        </span>{/if}
                       {#if a.sessions.length > 1}
                         <span
                           class="tag plain"
-                          title={`同组会话：${a.sessions.join("、")}`}
+                          title={t(
+                            `同组会话：${a.sessions.join("、")}`,
+                            `Sessions of this group: ${a.sessions.join(", ")}`,
+                          )}
                         >
-                          {a.sessions.length} 个入口
+                          {t(
+                            `${a.sessions.length} 个入口`,
+                            `${a.sessions.length} sessions`,
+                          )}
                         </span>
                       {/if}
                     </span>
@@ -187,7 +209,7 @@
 
   {#if others.length > 0}
     <label class="field other">
-      <span>监视另一台主机</span>
+      <span>{t("监视另一台主机", "Watch another host")}</span>
       <select
         class="input"
         onchange={(e) => {
@@ -196,7 +218,7 @@
           e.currentTarget.value = "";
         }}
       >
-        <option value="">选择主机…</option>
+        <option value="">{t("选择主机…", "Choose a host…")}</option>
         {#each others as h (h.id)}
           <option value={h.id}>{h.name}</option>
         {/each}
@@ -215,11 +237,11 @@
         app.view = { kind: "hosts", hostId: null };
       }}
     >
-      管理主机
+      {t("管理主机", "Manage hosts")}
     </button>
     <span class="spacer"></span>
     <button type="button" class="btn" onclick={() => (app.dialog = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button
       type="button"
@@ -227,7 +249,12 @@
       disabled={busy || chosen.length === 0}
       onclick={add}
     >
-      {chosen.length > 0 ? `添加 ${chosen.length} 个好友` : "添加"}
+      {chosen.length > 0
+        ? t(
+            `添加 ${chosen.length} 个好友`,
+            `Add ${chosen.length} ${chosen.length === 1 ? "friend" : "friends"}`,
+          )
+        : t("添加", "Add")}
     </button>
   {/snippet}
 </Modal>
@@ -274,7 +301,6 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
-    --avatar-ring: var(--surface);
   }
   li + li {
     border-top: 1px solid var(--border);
@@ -287,11 +313,9 @@
   }
   .agent:hover {
     background: var(--grey-100);
-    --avatar-ring: var(--grey-100);
   }
   .agent.on {
-    background: color-mix(in srgb, var(--accent) 6%, white);
-    --avatar-ring: color-mix(in srgb, var(--accent) 6%, white);
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
   }
   .text {
     flex: 1;
@@ -329,8 +353,8 @@
     padding: 0 6px;
     border: 1px solid color-mix(in srgb, var(--green) 40%, var(--border));
     border-radius: 4px;
-    background: color-mix(in srgb, var(--green) 9%, white);
-    color: #17733d;
+    background: var(--ok-bg);
+    color: var(--ok-text);
     font-size: 10.5px;
     line-height: 15px;
   }

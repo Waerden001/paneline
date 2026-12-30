@@ -1,6 +1,7 @@
 <script lang="ts">
   // Create a group, or rename one, pick its members, dissolve it. A group only sorts friends
   // (the chips above the chat list); a friend can be in any number of them.
+  import { t } from "$lib/i18n.svelte";
   import { tick } from "svelte";
   import { app } from "$lib/stores/app.svelte";
   import Avatar from "./Avatar.svelte";
@@ -42,7 +43,7 @@
     return app.book.groups.some(
       (g) => g.id !== groupId && g.name.toLowerCase() === n,
     )
-      ? "已经有同名的群组。"
+      ? t("已经有同名的群组。", "A group already has that name.")
       : null;
   });
 
@@ -94,18 +95,18 @@
       if (!v && isOpen()) app.dialog = null;
     }
   }
-  title={groupId ? "管理群组" : "新建群组"}
+  title={groupId ? t("管理群组", "Edit group") : t("新建群组", "New group")}
   width={440}
   onopen={reset}
 >
   <form id="group-form" class="form" onsubmit={save}>
     <label class="field">
-      <span>群组名</span>
+      <span>{t("群组名", "Group name")}</span>
       <input
         class="input"
         bind:this={nameInput}
         bind:value={name}
-        placeholder="例如 backend"
+        placeholder={t("例如 backend", "e.g. backend")}
         spellcheck="false"
         autocomplete="off"
         aria-invalid={!!nameError}
@@ -115,13 +116,13 @@
 
     <div class="field">
       <div class="members-head">
-        <span>成员（{count}）</span>
+        <span>{t(`成员（${count}）`, `Members (${count})`)}</span>
         {#if app.book.friends.length > 8}
           <input
             class="input small"
             type="text"
-            placeholder="筛选好友"
-            aria-label="筛选好友"
+            placeholder={t("筛选好友", "Filter friends")}
+            aria-label={t("筛选好友", "Filter friends")}
             spellcheck="false"
             autocomplete="off"
             bind:value={filter}
@@ -129,19 +130,19 @@
         {/if}
       </div>
       {#if app.book.friends.length === 0}
-        <p class="hint">还没有好友。先建好群组，之后可以随时把好友加进来。</p>
+        <p class="hint">
+          {t(
+            "还没有好友。先建好群组，之后可以随时把好友加进来。",
+            "No friends yet. Create the group now and add friends to it whenever you like.",
+          )}
+        </p>
       {:else}
         <ul>
           {#each friends as f (f.id)}
             <li>
               <label class="member" class:on={members[f.id]}>
                 <input type="checkbox" bind:checked={members[f.id]} />
-                <Avatar
-                  name={f.name}
-                  emoji={f.avatar}
-                  command={app.agentOf(f)?.command ?? ""}
-                  size={26}
-                />
+                <Avatar name={f.name} emoji={f.avatar} size={26} />
                 <span class="name">{f.name}</span>
                 <span class="host">{app.hostName(f.hostId)}</span>
               </label>
@@ -151,7 +152,10 @@
       {/if}
     </div>
     <p class="hint">
-      群组只用来整理和查找好友，不影响聊天；解散群组不会删除好友，也不会动任何会话。
+      {t(
+        "群组只用来整理和查找好友，不影响聊天；解散群组不会删除好友，也不会动任何会话。",
+        "Groups only organise and filter your friends; they don’t affect chats. Dissolving a group removes no friend and touches no session.",
+      )}
     </p>
     {#if error}<p class="field-error">{error}</p>{/if}
   </form>
@@ -164,12 +168,14 @@
         onclick={dissolve}
         onblur={() => (confirmDelete = false)}
       >
-        {confirmDelete ? "确认解散？" : "解散群组"}
+        {confirmDelete
+          ? t("确认解散？", "Dissolve it?")
+          : t("解散群组", "Dissolve group")}
       </button>
     {/if}
     <span class="spacer"></span>
     <button type="button" class="btn" onclick={() => (app.dialog = null)}>
-      取消
+      {t("取消", "Cancel")}
     </button>
     <button
       type="submit"
@@ -177,7 +183,7 @@
       class="btn primary"
       disabled={busy || !name.trim() || !!nameError}
     >
-      {groupId ? "保存" : "创建"}
+      {groupId ? t("保存", "Save") : t("创建", "Create")}
     </button>
   {/snippet}
 </Modal>
@@ -208,7 +214,6 @@
     overflow-y: auto;
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    --avatar-ring: var(--surface);
   }
   li + li {
     border-top: 1px solid var(--border);
@@ -223,11 +228,9 @@
   }
   .member:hover {
     background: var(--grey-100);
-    --avatar-ring: var(--grey-100);
   }
   .member.on {
-    background: color-mix(in srgb, var(--accent) 6%, white);
-    --avatar-ring: color-mix(in srgb, var(--accent) 6%, white);
+    background: color-mix(in srgb, var(--accent) 6%, var(--surface));
   }
   .name {
     flex: 1;

@@ -6,6 +6,7 @@ mod commands;
 mod e2e;
 pub mod error;
 pub mod files;
+pub mod lang;
 pub mod settings;
 pub mod ssh;
 #[cfg(feature = "app")]
@@ -14,6 +15,7 @@ pub mod tmux;
 #[cfg(feature = "app")]
 mod tray;
 pub mod types;
+pub mod voice;
 
 #[cfg(feature = "app")]
 use std::sync::Arc;
@@ -31,6 +33,8 @@ pub fn run() {
             std::fs::create_dir_all(&dir)?;
             let store = ssh::Store::new(dir.join("connections.json"));
             let settings = settings::SettingsStore::new(dir.join("settings.json"));
+            // Before anything words a message or a menu.
+            lang::set(settings.get().ok().and_then(|s| s.language).as_deref());
             let sink = Arc::new(state::TauriSink(app.handle().clone()));
             app.manage(state::AppState {
                 store,
@@ -101,6 +105,7 @@ pub fn run() {
             commands::read_remote_text,
             commands::install_cli,
             commands::cli_installed,
+            commands::set_language,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

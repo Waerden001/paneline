@@ -13,6 +13,7 @@ import type {
   FriendPatch,
   Group,
   HostEntry,
+  Language,
   LayoutEvent,
   NewFriend,
   PaneInfo,
@@ -24,7 +25,13 @@ import type {
 } from "$lib/api";
 import { api, events, initBackend, mockScenario } from "$lib/backend";
 import { terminals } from "$lib/terminals";
-import { DEFAULT_THEME_ID, presetById, type TerminalPreset } from "$lib/themes";
+import {
+  DEFAULT_THEME_ID,
+  applyChrome,
+  presetById,
+  type TerminalPreset,
+} from "$lib/themes";
+import { i18n, t } from "$lib/i18n.svelte";
 import { AlertScanner, type Alert } from "$lib/alerts";
 import { agentSubtitle } from "$lib/friends";
 import {
@@ -154,6 +161,7 @@ class AppStore {
     terminalTheme: null,
     terminalFont: null,
     terminalFontSize: null,
+    language: null,
   });
   /** Hosts page: "Hidden" group expanded (remembered for the session only). */
   hiddenOpen = $state(false);
@@ -222,6 +230,7 @@ class AppStore {
     terminalTheme: null,
     terminalFont: null,
     terminalFontSize: null,
+    language: null,
   };
   private saving = new Set<keyof Settings>();
   private scanners = new Map<string, AlertScanner>();
@@ -322,9 +331,10 @@ class AppStore {
     const a = this.agentOf(f);
     if (a) return agentSubtitle(a);
     const r = this.rosters[f.hostId];
-    if (!r || r.status === "connecting") return "正在连接主机…";
-    if (r.status === "error") return "主机未连接";
-    return "会话已结束";
+    if (!r || r.status === "connecting")
+      return t("正在连接主机…", "Connecting to the host…");
+    if (r.status === "error") return t("主机未连接", "Host not reachable");
+    return t("会话已结束", "Session ended");
   }
 
   /** The time shown on a friend's row: the last time it said something, or you did. */
@@ -377,7 +387,12 @@ class AppStore {
       for (const [id, text] of Object.entries(drafts))
         this.drafts.set(id, text);
     } catch (e) {
-      this.flash(`读取好友列表失败：${errText(e)}`);
+      this.flash(
+        t(
+          `读取好友列表失败：${errText(e)}`,
+          `Couldn’t read the friend list: ${errText(e)}`,
+        ),
+      );
     } finally {
       this.bookLoaded = true;
     }
@@ -481,7 +496,12 @@ class AppStore {
     try {
       if (a) await api.killAgent(f.hostId, a.sessions);
     } catch (e) {
-      this.flash(`结束会话失败：${errText(e)}`);
+      this.flash(
+        t(
+          `结束会话失败：${errText(e)}`,
+          `Couldn’t end the session: ${errText(e)}`,
+        ),
+      );
       return;
     }
     await this.removeFriend(id);
@@ -544,7 +564,10 @@ class AppStore {
     const agent = await this.waitAgent(p.hostId, (a) => a.key === p.name);
     if (!agent)
       throw new Error(
-        `会话已创建，但 ${this.hostName(p.hostId)} 的花名册里还没有出现 “${p.name}”。稍后可在“添加已有会话”里找到它。`,
+        t(
+          `会话已创建，但 ${this.hostName(p.hostId)} 的花名册里还没有出现 “${p.name}”。稍后可在“添加已有会话”里找到它。`,
+          `The session was created, but “${p.name}” hasn’t shown up on ${this.hostName(p.hostId)} yet. You can find it later under “Add existing sessions”.`,
+        ),
       );
     const [f] = await this.addFriends([{ hostId: p.hostId, agent }]);
     if (!f) return;
@@ -584,8 +607,14 @@ class AppStore {
       const r = this.rosters[host.id];
       this.flash(
         r?.status === "error" && r.message
-          ? `无法连接 ${host.name}：${r.message}`
-          : `${host.name} 的花名册里没有会话 “${session}”。`,
+          ? t(
+              `无法连接 ${host.name}：${r.message}`,
+              `Can’t reach ${host.name}: ${r.message}`,
+            )
+          : t(
+              `${host.name} 上没有找到会话 “${session}”。`,
+              `No session “${session}” was found on ${host.name}.`,
+            ),
       );
       return;
     }
@@ -658,7 +687,9 @@ class AppStore {
       if (!f.pinned || f.muted || wasUnread.has(f.id)) continue;
       if (this.statusOf(f) !== "unread") continue;
       const a = this.agentOf(f);
-      api.notify(f.name, a ? agentSubtitle(a) : "有新消息").catch(() => {});
+      api
+        .notify(f.name, a ? agentSubtitle(a) : t("有新消息", "New message"))
+        .catch(() => {});
     }
   }
 
@@ -833,7 +864,8 @@ class AppStore {
     const name = this.friend(c.friendId)?.name ?? c.label;
     const where = c.windows.length > 1 ? `${name} · ${windowName}` : name;
     const title = a.title ? `${a.title} — ${where}` : where;
-    const body = a.body ?? (a.title ? "" : "在等你（响铃）");
+    const body =
+      a.body ?? (a.title ? "" : t("在等你（响铃）", "Waiting for you (bell)"));
     api.notify(title, body).catch(() => {});
   }
 
@@ -880,8 +912,11 @@ class AppStore {
     this.started = true;
     await initBackend();
     $effect.root(() => {
-      // The terminals follow the selected preset, including optimistic changes from the picker.
+      // The terminals follow the selected preset, including optimistic changes from the picker,
+      // and so does the rest of the window (see chromeVars in themes.ts).
       $effect(() => terminals.setTheme(this.termPreset.theme));
+      $effect(() => applyChrome(this.termPreset));
+      $effect(() => i18n.set(this.settings.language));
       // Viewing a window clears its mark (once the app is in front).
       $effect(() => {
         const c = this.shown;
@@ -947,7 +982,14 @@ class AppStore {
             }
           api
             .watchHosts(refs)
-            .catch((e) => this.flash(`无法开始监视主机：${errText(e)}`));
+            .catch((e) =>
+              this.flash(
+                t(
+                  `无法开始监视主机：${errText(e)}`,
+                  `Couldn’t start watching the hosts: ${errText(e)}`,
+                ),
+              ),
+            );
         });
       });
     });
@@ -1011,7 +1053,12 @@ class AppStore {
       this.saved = s;
       this.adopt(s);
     } catch (e) {
-      this.flash(`读取 PaneLine 的设置失败：${errText(e)}`);
+      this.flash(
+        t(
+          `读取 PaneLine 的设置失败：${errText(e)}`,
+          `Couldn’t read PaneLine’s settings: ${errText(e)}`,
+        ),
+      );
     }
   }
 
@@ -1047,7 +1094,12 @@ class AppStore {
           for (const k of keys)
             (this.settings as unknown as Record<string, unknown>)[k] =
               this.saved[k];
-          this.flash(`保存${what}失败：${errText(e)}`);
+          this.flash(
+            t(
+              `保存${what}失败：${errText(e)}`,
+              `Couldn’t save ${what}: ${errText(e)}`,
+            ),
+          );
           return;
         }
         this.saved = s;
@@ -1069,8 +1121,20 @@ class AppStore {
     await this.persist(
       ["terminalTheme"],
       () => api.setTerminalTheme(this.settings.terminalTheme),
-      "终端配色",
+      t("配色", "the colours"),
     );
+  }
+
+  /** Switch the interface language: applied at once, then saved. Chinese is stored as `null`. */
+  async setLanguage(lang: Language): Promise<void> {
+    this.settings.language = lang === "en" ? "en" : null;
+    await this.persist(
+      ["language"],
+      () => api.setLanguage(this.settings.language),
+      t("语言设置", "the language"),
+    );
+    // The backend names the local host in the interface language.
+    await this.refreshHosts();
   }
 
   /** Switch the terminal font and/or size (live), then save. Defaults are stored as `null`. */
@@ -1092,7 +1156,7 @@ class AppStore {
           this.settings.terminalFont,
           this.settings.terminalFontSize,
         ),
-      "终端字体",
+      t("终端字体", "the terminal font"),
     );
   }
 
@@ -1315,7 +1379,11 @@ class AppStore {
     c.sessionName = e.sessionName;
     c.windows = [...e.windows].sort((a, b) => a.index - b.index);
     const live = new Set<string>();
-    for (const w of e.windows) for (const p of w.panes) live.add(p.id);
+    for (const w of e.windows)
+      for (const p of w.panes) {
+        live.add(p.id);
+        terminals.noteSize(e.connId, p.id, p.width, p.height);
+      }
     terminals.prune(e.connId, live);
   }
 
@@ -1472,14 +1540,6 @@ class AppStore {
     return true;
   }
 
-  /** Send raw bytes (quick keys) to the shown connection's active pane. */
-  sendRaw(data: string): void {
-    const c = this.shown;
-    const p = c && activePane(c);
-    if (!c?.id || !p || c.status !== "connected") return;
-    this.queueRaw(c.id, p.id, data);
-  }
-
   // ---- ordered input ----
   // Tauri runs commands concurrently, so two un-awaited sends can reach tmux in either
   // order. Every send for a connection goes through one queue. While a send is in flight,
@@ -1532,17 +1592,6 @@ class AppStore {
       this.sendBusy.delete(connId);
       if (!this.sendQueues.get(connId)?.length) this.sendQueues.delete(connId);
     }
-  }
-
-  /** Whether the shown pane wants application-cursor arrow keys (ESC O A instead of ESC [ A). */
-  appCursor(): boolean {
-    const c = this.shown;
-    const p = c && activePane(c);
-    return !!(
-      c?.id &&
-      p &&
-      terminals.get(c.id, p.id)?.term.modes.applicationCursorKeysMode
-    );
   }
 }
 

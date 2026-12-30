@@ -1,6 +1,7 @@
 <script lang="ts">
   // A connection whose first attach failed: a readable summary of ssh's error (the verbatim
   // text under "Details"), with Retry / Dismiss.
+  import { t } from "$lib/i18n.svelte";
   import { app, type Conn } from "$lib/stores/app.svelte";
   import ErrorView from "./ErrorView.svelte";
 
@@ -20,8 +21,12 @@
     <div class="head">
       <span class="icon" aria-hidden="true">!</span>
       <div class="titles">
-        <h2>无法连接 {conn.label}</h2>
-        <p class="sub">会话 <span class="mono">{conn.session}</span></p>
+        <h2>
+          {t(`无法连接 ${conn.label}`, `Can’t connect to ${conn.label}`)}
+        </h2>
+        <p class="sub">
+          {t("会话", "Session")} <span class="mono">{conn.session}</span>
+        </p>
       </div>
     </div>
     <ErrorView
@@ -32,7 +37,7 @@
     />
     <div class="row">
       <button type="button" class="btn" onclick={() => app.close(conn.uid)}>
-        关闭
+        {t("关闭", "Close")}
       </button>
       <button
         type="button"
@@ -40,7 +45,7 @@
         bind:this={retryBtn}
         onclick={() => app.reconnect(conn.uid)}
       >
-        重试
+        {t("重试", "Retry")}
       </button>
     </div>
   </div>
@@ -75,7 +80,7 @@
     margin-top: 1px;
     border-radius: 50%;
     background: var(--red);
-    color: #fff;
+    color: var(--on-red);
     display: grid;
     place-items: center;
     font-size: 11px;

@@ -131,10 +131,10 @@
     padding: 4px;
     border: 1px solid var(--border-strong);
     border-radius: 8px;
-    background: var(--surface);
+    background: var(--float-bg);
     box-shadow:
-      0 8px 24px rgba(20, 24, 32, 0.14),
-      0 1px 3px rgba(20, 24, 32, 0.08);
+      0 8px 24px var(--shadow-color),
+      0 1px 3px var(--shadow-color);
     display: flex;
     flex-direction: column;
     max-height: calc(100vh - 8px);
@@ -183,7 +183,7 @@
   button:hover,
   button:focus-visible {
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
     outline: none;
   }
   button.destructive {
@@ -192,6 +192,6 @@
   button.destructive:hover,
   button.destructive:focus-visible {
     background: var(--red);
-    color: #fff;
+    color: var(--on-red);
   }
 </style>

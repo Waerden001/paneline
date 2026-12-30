@@ -2,6 +2,7 @@
   // An ssh / backend error for people: a one-line summary, an optional "Hide host" action for
   // git-only servers, and the original text (with PaneLine's echoed scripts collapsed) under a
   // "Details" disclosure. `inline` is the compact form used inside banners.
+  import { t } from "$lib/i18n.svelte";
   import type { ConnTarget } from "$lib/api";
   import { codeSegments, explainError } from "$lib/errors";
   import { app } from "$lib/stores/app.svelte";
@@ -51,7 +52,7 @@
           aria-expanded={open}
           onclick={() => (open = !open)}
         >
-          {open ? "Hide details" : "Details"}
+          {open ? t("收起详情", "Hide details") : t("详情", "Details")}
         </button>
         {#if open}<span class="raw mono block">{e.details}</span>{/if}
       {/if}
@@ -65,13 +66,15 @@
       {#if offerHide}
         <div class="actions">
           {#if hidden}
-            <span class="done">Hidden from the host list.</span>
+            <span class="done">
+              {t("已从主机列表中隐藏。", "Hidden from the host list.")}
+            </span>
             <button
               type="button"
               class="link"
               onclick={() => hostId && app.setHidden(hostId, false)}
             >
-              Unhide
+              {t("取消隐藏", "Unhide")}
             </button>
           {:else}
             <button
@@ -79,14 +82,14 @@
               class="btn sm"
               onclick={() => hostId && app.setHidden(hostId, true)}
             >
-              Hide host
+              {t("隐藏主机", "Hide host")}
             </button>
           {/if}
         </div>
       {/if}
       {#if e.details}
         <details open={e.kind === "unknown"}>
-          <summary>Details</summary>
+          <summary>{t("详情", "Details")}</summary>
           <pre class="mono">{e.details}</pre>
         </details>
       {/if}
@@ -108,7 +111,7 @@
     padding: 10px 12px;
     border: 1px solid color-mix(in srgb, var(--red) 22%, var(--border));
     border-radius: var(--radius);
-    background: color-mix(in srgb, var(--red) 4%, white);
+    background: var(--err-bg);
   }
   .summary {
     margin: 0;
@@ -122,7 +125,7 @@
   code {
     padding: 0 3px;
     border-radius: 4px;
-    background: rgba(0, 0, 0, 0.05);
+    background: var(--hover-veil);
     font-family: var(--mono);
     font-size: 0.92em;
   }

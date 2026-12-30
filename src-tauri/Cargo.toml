@@ -1,6 +1,6 @@
 [package]
 name = "paneline"
-version = "0.5.0"
+version = "0.5.1"
 description = "PaneLine: instant messaging with agents in tmux sessions"
 authors = ["you"]
 edition = "2024"
@@ -25,6 +25,9 @@ app = [
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-notification",
 ]
+# Local speech recognition for the input line (whisper.cpp, compiled in). Off by default so
+# that plain checks need no C++ toolchain for the target; release builds turn it on.
+voice = ["dep:whisper-rs"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [], optional = true }
@@ -41,7 +44,13 @@ dirs = "7.0.0"
 base64 = "0.23.1"
 uuid = { version = "1.29.3", features = ["v4"] }
 tauri-plugin-notification = { version = "2", optional = true }
+whisper-rs = { version = "0.16", optional = true }
 
+
+[dev-dependencies]
+# Tests only: a loopback listener standing in for a speech recognition server. The app itself
+# never listens on a socket.
+tokio = { version = "1.54.2", features = ["net"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
