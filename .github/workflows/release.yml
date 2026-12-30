@@ -5,6 +5,15 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      macos_runner:
+        description: Mac build host (the application always includes arm64 and x86_64)
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-26-intel
+          - macos-latest
+          - macos-15
       publish:
         description: Publish the version in package.json from main after both builds pass
         type: boolean
@@ -22,7 +31,7 @@ jobs:
       matrix:
         include:
           - platform: macOS
-            runner: macos-latest
+            runner: ${{ inputs.macos_runner || 'macos-15-intel' }}
           - platform: Windows
             runner: windows-2025
     steps:
