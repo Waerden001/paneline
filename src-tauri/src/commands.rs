@@ -438,3 +438,48 @@ pub fn set_language(
     tray.relabel();
     Ok(s)
 }
+
+// ---------- speech to text ----------
+
+/// What this build can recognise with, which models are installed, and a download in progress.
+#[tauri::command]
+pub fn voice_status(state: State<'_, AppState>) -> crate::voice::VoiceStatus {
+    state.voice.status()
+}
+
+/// Start downloading a model; progress and the outcome arrive as `pl://voice-download`.
+#[tauri::command]
+pub async fn voice_download(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.voice.start_download(&id)
+}
+
+#[tauri::command]
+pub fn voice_cancel_download(state: State<'_, AppState>) {
+    state.voice.cancel_download();
+}
+
+#[tauri::command]
+pub fn voice_delete_model(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.voice.delete_model(&id)
+}
+
+/// Engine, model, language, vocabulary and server of the speech recognition. Returns the settings.
+#[tauri::command]
+pub fn set_voice_settings(
+    state: State<'_, AppState>,
+    voice: crate::settings::VoiceSettings,
+) -> AppResult<crate::settings::Settings> {
+    voice.check().map_err(crate::error::AppError::Invalid)?;
+    state.settings.update(|s| s.voice = voice)
+}
+
+/// Text of a recording: `audio_b64` is a WAV (16 kHz, 16 bit, mono), base64.
+#[tauri::command]
+pub async fn transcribe(state: State<'_, AppState>, audio_b64: String) -> AppResult<String> {
+    use base64::Engine as _;
+    let wav = base64::engine::general_purpose::STANDARD
+        .decode(audio_b64.as_bytes())
+        .map_err(|_| crate::error::AppError::Invalid("the recording is not valid base64".into()))?;
+    let settings = state.settings.get()?.voice;
+    state.voice.transcribe(wav, &settings).await
+}

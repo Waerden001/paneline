@@ -68,6 +68,57 @@ export interface Settings {
   terminalFontSize: number | null;
   /** Interface language; null = Chinese (the default). */
   language: Language | null;
+  /** Speech to text for the input line. */
+  voice: VoiceSettings;
+}
+
+// ---------- speech to text ----------
+
+/**
+ * How a recording becomes text. `local`: whisper.cpp inside the app with a downloaded model;
+ * the audio never leaves this computer. `server`: an OpenAI-compatible transcription endpoint
+ * the user names (their own machine with a GPU, typically).
+ */
+export interface VoiceSettings {
+  /** null = "local". */
+  engine: "local" | "server" | null;
+  /** Local model id (`VoiceModel.id`); null = the recommended one if installed, else any. */
+  model: string | null;
+  /** What is spoken; null = the interface language. "auto" detects it (slower). */
+  language: "zh" | "en" | "auto" | null;
+  /** `http://host:8000/v1`, or the full `…/audio/transcriptions` URL. */
+  serverUrl: string | null;
+  /** Sent as `Authorization: Bearer …` when not empty. */
+  serverKey: string | null;
+  /** The request's `model` field; null = "whisper-1". */
+  serverModel: string | null;
+  /**
+   * Words the recogniser should spell right (names, technical terms), separated by commas.
+   * null = the built-in list (`tmux, session, agent, Claude Code, Codex, GitHub, release`).
+   */
+  vocabulary: string | null;
+}
+export interface VoiceModel {
+  /** "small" (fast, more typos) or "large-v3-turbo" (accurate; slow without a GPU). */
+  id: string;
+  sizeMb: number;
+  installed: boolean;
+  recommended: boolean;
+}
+export interface VoiceStatus {
+  /** This build can recognise speech locally. False = only a server can be used. */
+  local: boolean;
+  models: VoiceModel[];
+  /** A model download in progress (bytes; `total` is 0 while unknown). */
+  downloading: { id: string; done: number; total: number } | null;
+}
+/** Progress of a model download. `state`: progress → done | cancelled | error (`message`). */
+export interface VoiceDownloadEvent {
+  id: string;
+  done: number;
+  total: number;
+  state: "progress" | "done" | "cancelled" | "error";
+  message: string | null;
 }
 export type Language = "zh" | "en";
 export interface PaneInfo {
@@ -254,6 +305,20 @@ export interface SentNote {
 }
 
 export const api = {
+  // ---- speech to text ----
+  voiceStatus: () => invoke<VoiceStatus>("voice_status"),
+  /** Start downloading a model (one at a time); follow it with `events.onVoiceDownload`. */
+  voiceDownload: (id: string) => invoke<void>("voice_download", { id }),
+  voiceCancelDownload: () => invoke<void>("voice_cancel_download"),
+  voiceDeleteModel: (id: string) => invoke<void>("voice_delete_model", { id }),
+  setVoiceSettings: (voice: VoiceSettings) =>
+    invoke<Settings>("set_voice_settings", { voice }),
+  /**
+   * The text of a recording. `audioB64`: a WAV file (PCM, 16 kHz, 16 bit, mono), base64.
+   * Rejects with a message for the user when nothing usable was recorded (too short, silence),
+   * no model is installed, or the server refuses.
+   */
+  transcribe: (audioB64: string) => invoke<string>("transcribe", { audioB64 }),
   // ---- forwarding ----
   /**
    * Paste `text` into the active pane of `session` on a linked host and press Enter, unless
@@ -403,6 +468,8 @@ export const events = {
     listen<RosterEvent>("pl://roster", (e) => cb(e.payload)),
   onCard: (cb: (e: CardEvent) => void): Promise<UnlistenFn> =>
     listen<CardEvent>("pl://card", (e) => cb(e.payload)),
+  onVoiceDownload: (cb: (e: VoiceDownloadEvent) => void): Promise<UnlistenFn> =>
+    listen<VoiceDownloadEvent>("pl://voice-download", (e) => cb(e.payload)),
 };
 
 /** base64 -> bytes (for xterm.write). */

@@ -1,6 +1,6 @@
 [package]
 name = "paneline"
-version = "0.5.1"
+version = "0.6.0"
 description = "PaneLine: instant messaging with agents in tmux sessions"
 authors = ["you"]
 edition = "2024"
@@ -46,6 +46,10 @@ uuid = { version = "1.29.3", features = ["v4"] }
 tauri-plugin-notification = { version = "2", optional = true }
 whisper-rs = { version = "0.16", optional = true }
 
+
+# whisper.cpp runs on the GPU (Metal) on a Mac.
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
 
 [dev-dependencies]
 # Tests only: a loopback listener standing in for a speech recognition server. The app itself

@@ -4,6 +4,8 @@
   import { onMount } from "svelte";
   import { activeWindow, app } from "$lib/stores/app.svelte";
   import { outbox } from "$lib/stores/outbox.svelte";
+  import { voice } from "$lib/stores/voice.svelte";
+  import VoiceDialog from "$lib/components/VoiceDialog.svelte";
   import ForwardDialog from "$lib/components/ForwardDialog.svelte";
   import OutboxPanel from "$lib/components/OutboxPanel.svelte";
   import ChatList from "$lib/components/ChatList.svelte";
@@ -34,6 +36,7 @@
   onMount(() => {
     void app.init();
     void outbox.init();
+    void voice.init();
   });
 
   function onkeydown(e: KeyboardEvent) {
@@ -92,6 +95,11 @@
       // The input line is hidden in raw mode: bring it back (it takes focus when it appears).
       if (app.raw) app.toggleRaw();
       else app.focusComposer();
+    } else if (k === "d") {
+      // Voice input: start, or finish and transcribe (the input box is hidden in raw mode).
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat && !app.raw) void voice.toggle();
     } else if (/^[1-9]$/.test(k)) {
       e.preventDefault();
       e.stopPropagation();
@@ -237,6 +245,7 @@
 
 <FriendMenu />
 <ForwardDialog />
+<VoiceDialog />
 <FriendDialogs />
 <AddFriendsDialog />
 <NewAgentDialog />

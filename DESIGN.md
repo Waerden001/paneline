@@ -160,6 +160,30 @@ cd .. && scripts/check-mac.sh    # type-check and lint the Tauri layer for macOS
 scripts/check-win.sh             # the same for Windows
 ```
 
+### Speech to text (`voice.rs`)
+
+The UI records in the webview (`getUserMedia` + `MediaRecorder`), resamples to a WAV (PCM,
+16 kHz, 16 bit, mono) and calls `transcribe(audioB64)`; the text comes back and is inserted
+into the input line. Nothing is sent by voice.
+
+- `local` engine: whisper.cpp through `whisper-rs`, behind the cargo feature `voice`. Release
+  builds turn it on (`build.features` in `tauri.conf.json`); plain `cargo` commands and the
+  cross-checks leave it off, so they need no C++ toolchain for the target. On macOS it runs on
+  the GPU (Metal). The loaded model is kept between recordings. Two things were measured to
+  matter: the encoder is given only the frames that hold audio (`audio_ctx`), about three times
+  faster for a 10 s recording on a CPU; and the initial prompt, in simplified Chinese with the
+  user's vocabulary, fixes script, punctuation and the spelling of terms.
+- `server` engine: an OpenAI-compatible `/audio/transcriptions` endpoint. The request is made
+  by the system `curl`, with its config (URL, key, form fields) on stdin so the key is not on a
+  command line. A server on this machine or a private network is reached without a proxy.
+- Models (`small`, `large-v3-turbo`, quantised) are downloaded by the system `curl` into
+  `<app local data dir>/models`, from Hugging Face or, when that doesn't answer, hf-mirror.com;
+  progress is `pl://voice-download`. A file is installed only when its size matches.
+- Recordings shorter than 0.3 s, longer than 5 min, or silent are refused with a message.
+- Try it from a shell: `cargo run --no-default-features --features voice --example voice_check`
+  (see the file's header). Building with `voice` on a machine without libclang needs
+  `WHISPER_DONT_GENERATE_BINDINGS=1`.
+
 ### Languages
 
 Chinese (default) and English, chosen in the appearance popover and stored as

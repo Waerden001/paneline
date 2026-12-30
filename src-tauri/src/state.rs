@@ -11,6 +11,8 @@ pub struct AppState {
     pub tmux: Manager,
     /// Host links: every agent on every watched host.
     pub roster: crate::tmux::roster::Roster,
+    /// Speech to text for the input line.
+    pub voice: crate::voice::Voice,
 }
 
 pub struct TauriSink(pub AppHandle);

@@ -45,6 +45,11 @@ pub fn run() {
                     dir.join("sent.jsonl"),
                 ),
                 roster: tmux::roster::Roster::new(sink.clone()),
+                // Model files are large: the local (not roaming) data directory.
+                voice: voice::Voice::new(
+                    app.path().app_local_data_dir()?.join("models"),
+                    sink.clone(),
+                ),
                 tmux: tmux::Manager::new(sink),
             });
             app.manage(tray::setup(app.handle())?);
@@ -106,6 +111,12 @@ pub fn run() {
             commands::install_cli,
             commands::cli_installed,
             commands::set_language,
+            commands::voice_status,
+            commands::voice_download,
+            commands::voice_cancel_download,
+            commands::voice_delete_model,
+            commands::set_voice_settings,
+            commands::transcribe,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

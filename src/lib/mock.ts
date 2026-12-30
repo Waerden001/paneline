@@ -10,6 +10,11 @@
 // two draft files can be read, and `window.__plMock.emitCard(e)` plays an agent's
 // `paneline send` (`window.__plMock.restores()` counts the UI's restore requests). The saved outbox is cleared on every load unless the URL has `mockKeep`.
 //
+// Voice input: `small` is installed and `large-v3-turbo` downloads in about four seconds;
+// `transcribe` checks that it got a WAV (16 kHz, 16 bit, mono) and answers a fixed sentence.
+// `window.__plMock.lastWav()`, `.transcribes()` and `.inputs()` tell tests what it saw.
+// `?mockNoLocalVoice` plays a build without the local engine.
+//
 // `?mockView=<name>` (see MOCK_VIEWS / runScenario below) puts the UI into one specific state so
 // every screen can be screenshotted with headless Chrome, which can't click.
 import type {
@@ -38,8 +43,12 @@ import type {
   StateEvent,
   TestResult,
   TmuxAction,
+  VoiceDownloadEvent,
+  VoiceSettings,
+  VoiceStatus,
   WindowInfo,
 } from "./api";
+import { b64ToBytes } from "./api";
 import type { Api, Events } from "./backend";
 
 type Listener<T> = (e: T) => void;
@@ -152,6 +161,8 @@ export const MOCK_VIEWS = [
   "notLoaded",
   "appearance",
   "themeDark",
+  "voice",
+  "voiceNoModel",
 ] as const;
 export type MockView = (typeof MOCK_VIEWS)[number];
 
@@ -214,6 +225,7 @@ export function createMockBackend(): { api: Api; events: Events } {
     restore: new Set<Listener<RestoreEvent>>(),
     roster: new Set<Listener<RosterEvent>>(),
     card: new Set<Listener<CardEvent>>(),
+    voiceDownload: new Set<Listener<VoiceDownloadEvent>>(),
   };
   /** Cards prepared before the UI subscribed. */
   const pendingCards: CardEvent[] = [];
@@ -237,6 +249,14 @@ export function createMockBackend(): { api: Api; events: Events } {
     (window as unknown as Record<string, unknown>).__plMock = {
       emitCard,
       restores: () => restoreRequests,
+      // Voice input, for tests: the format of the last recording handed to `transcribe`,
+      // how many were, and how many lines were sent to any terminal.
+      lastWav: () => lastWav,
+      settings: () => copySettings(),
+      // The model files vanish behind the UI's back: the next `transcribe` refuses.
+      dropModels: () => voiceInstalled.clear(),
+      transcribes: () => transcribeCalls,
+      inputs: () => inputCalls,
     };
   }
   function on<T>(set: Set<Listener<T>>, cb: Listener<T>) {
@@ -289,9 +309,56 @@ export function createMockBackend(): { api: Api; events: Events } {
       new URLSearchParams(location.search).get("lang") === "en"
         ? "en"
         : null,
+    voice: {
+      engine: null,
+      model: null,
+      language: null,
+      serverUrl: null,
+      serverKey: null,
+      serverModel: null,
+      vocabulary: null,
+    },
   };
+  // ---- voice input: two models (one installed), a download that takes ~4 s, a fixed answer ----
+  const VOICE_MODELS = [
+    { id: "small", sizeMb: 190 },
+    { id: "large-v3-turbo", sizeMb: 574 },
+  ];
+  /** `?mockNoLocalVoice`: a build without the local engine. */
+  const voiceLocal = !params.has("mockNoLocalVoice");
+  const voiceInstalled = new Set<string>(
+    view === "voiceNoModel" ? [] : ["small"],
+  );
+  let voiceDl: {
+    id: string;
+    done: number;
+    total: number;
+    timer: ReturnType<typeof setInterval>;
+  } | null = null;
+  let lastWav: {
+    channels: number;
+    rate: number;
+    bits: number;
+    seconds: number;
+  } | null = null;
+  let transcribeCalls = 0;
+  let inputCalls = 0;
+  const emitVoice = (e: VoiceDownloadEvent) =>
+    listeners.voiceDownload.forEach((cb) => cb(e));
+  const voiceStatus = (): VoiceStatus => ({
+    local: voiceLocal,
+    models: VOICE_MODELS.map((m) => ({
+      ...m,
+      installed: voiceInstalled.has(m.id),
+      recommended: m.id === "large-v3-turbo",
+    })),
+    downloading: voiceDl
+      ? { id: voiceDl.id, done: voiceDl.done, total: voiceDl.total }
+      : null,
+  });
   const copySettings = (): Settings => ({
     ...settings,
+    voice: { ...settings.voice },
     hiddenHosts: [...settings.hiddenHosts],
     mutedHosts: [...settings.mutedHosts],
     workingHosts: [...settings.workingHosts],
@@ -1366,6 +1433,110 @@ export function createMockBackend(): { api: Api; events: Events } {
       settings = { ...settings, language };
       return copySettings();
     },
+    voiceStatus: async () => {
+      await delay(30);
+      return voiceStatus();
+    },
+    voiceDownload: async (id: string) => {
+      await delay(30);
+      const m = VOICE_MODELS.find((x) => x.id === id);
+      if (!m) throw `unknown speech model: ${JSON.stringify(id)}`;
+      if (voiceDl) throw "已有模型正在下载";
+      const total = m.sizeMb * 1_000_000;
+      const dl = {
+        id,
+        done: 0,
+        total,
+        // 16 steps of 250 ms: about four seconds.
+        timer: setInterval(() => {
+          dl.done = Math.min(total, dl.done + Math.ceil(total / 16));
+          if (dl.done < total) {
+            emitVoice({
+              id,
+              done: dl.done,
+              total,
+              state: "progress",
+              message: null,
+            });
+            return;
+          }
+          clearInterval(dl.timer);
+          voiceDl = null;
+          voiceInstalled.add(id);
+          emitVoice({ id, done: total, total, state: "done", message: null });
+        }, 250),
+      };
+      voiceDl = dl;
+      emitVoice({ id, done: 0, total, state: "progress", message: null });
+    },
+    voiceCancelDownload: async () => {
+      await delay(20);
+      const dl = voiceDl;
+      if (!dl) return;
+      clearInterval(dl.timer);
+      voiceDl = null;
+      emitVoice({
+        id: dl.id,
+        done: dl.done,
+        total: dl.total,
+        state: "cancelled",
+        message: null,
+      });
+    },
+    voiceDeleteModel: async (id: string) => {
+      await delay(30);
+      if (!VOICE_MODELS.some((m) => m.id === id))
+        throw `unknown speech model: ${JSON.stringify(id)}`;
+      voiceInstalled.delete(id);
+    },
+    setVoiceSettings: async (voice: VoiceSettings) => {
+      await delay(40);
+      // Same rules as the backend.
+      if (voice.engine !== null && !["local", "server"].includes(voice.engine))
+        throw `bad voice engine: ${JSON.stringify(voice.engine)}`;
+      if (
+        voice.language !== null &&
+        !["zh", "en", "auto"].includes(voice.language)
+      )
+        throw `bad voice language: ${JSON.stringify(voice.language)}`;
+      if (
+        voice.model !== null &&
+        !VOICE_MODELS.some((m) => m.id === voice.model)
+      )
+        throw `unknown speech model: ${JSON.stringify(voice.model)}`;
+      settings = { ...settings, voice: { ...voice } };
+      return copySettings();
+    },
+    transcribe: async (audioB64: string) => {
+      transcribeCalls++;
+      await delay(700);
+      let bytes: Uint8Array;
+      try {
+        bytes = b64ToBytes(audioB64);
+      } catch {
+        throw "the recording is not valid base64";
+      }
+      const tag = (at: number) =>
+        String.fromCharCode(...bytes.subarray(at, at + 4));
+      if (bytes.length < 44 || tag(0) !== "RIFF" || tag(8) !== "WAVE")
+        throw "bad recording: not a WAV file";
+      const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const channels = v.getUint16(22, true);
+      const rate = v.getUint32(24, true);
+      const bits = v.getUint16(34, true);
+      const data = v.getUint32(40, true);
+      lastWav = {
+        channels,
+        rate,
+        bits,
+        seconds: data / (rate * channels * (bits / 8)),
+      };
+      if (rate !== 16000 || bits !== 16 || channels !== 1)
+        throw "bad recording: expected 16 kHz";
+      if (settings.voice.engine !== "server" && voiceInstalled.size === 0)
+        throw "还没有下载语音模型：请先在语音设置里下载一个";
+      return "先看一下 release 的构建日志，确认通过之后再继续。";
+    },
     setTrayStatus: async () => {},
     notify: async (title: string, body: string) => {
       console.info(`[notify] ${title}: ${body}`);
@@ -1531,6 +1702,7 @@ export function createMockBackend(): { api: Api; events: Events } {
       emitState(connId, "disconnected");
     },
     sendInput: async (connId, paneId, text, bracketed, submit) => {
+      inputCalls++;
       const { c, p } = find(connId, paneId);
       if (p.agent && submit) return agentReply(c, p, p.agent, text);
       const shown = text.replace(/\n/g, "\r\n");
@@ -1676,6 +1848,7 @@ export function createMockBackend(): { api: Api; events: Events } {
       for (const e of pendingCards.splice(0)) cb(e);
       return off;
     },
+    onVoiceDownload: (cb) => on(listeners.voiceDownload, cb),
   };
 
   return { api, events };
@@ -1846,6 +2019,19 @@ export async function runScenario(): Promise<void> {
       const inputs = d.querySelectorAll<HTMLInputElement>("input");
       fill(inputs[0], "homepage");
       fill(inputs[1], "~/projects/homepage");
+      return;
+    }
+    case "voice":
+    case "voiceNoModel": {
+      await openChat("planner");
+      await connected();
+      // `voice`: the settings dialog. `voiceNoModel`: nothing installed; a click on the
+      // microphone then opens the settings instead of recording.
+      if (view === "voice") {
+        const { voice } = await import("./stores/voice.svelte");
+        await voice.init();
+        voice.openSettings();
+      }
       return;
     }
     case "groupDialog":

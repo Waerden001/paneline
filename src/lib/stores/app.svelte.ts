@@ -19,6 +19,7 @@ import type {
   PaneInfo,
   RosterEvent,
   Settings,
+  VoiceSettings,
   StateEvent,
   TmuxAction,
   WindowInfo,
@@ -103,6 +104,17 @@ export type Dialog =
   | { kind: "kill"; friendId: string }
   | { kind: "newConnection" };
 
+/** Voice settings before any were saved: every field at its default. */
+export const NO_VOICE: VoiceSettings = {
+  engine: null,
+  model: null,
+  language: null,
+  serverUrl: null,
+  serverKey: null,
+  serverModel: null,
+  vocabulary: null,
+};
+
 export const SESSION_RE = /^[A-Za-z0-9_.-]+$/;
 /** The link's own idle session on every host; never listed as an agent. */
 export const LINK_SESSION = "_paneline";
@@ -162,6 +174,7 @@ class AppStore {
     terminalFont: null,
     terminalFontSize: null,
     language: null,
+    voice: { ...NO_VOICE },
   });
   /** Hosts page: "Hidden" group expanded (remembered for the session only). */
   hiddenOpen = $state(false);
@@ -231,6 +244,7 @@ class AppStore {
     terminalFont: null,
     terminalFontSize: null,
     language: null,
+    voice: { ...NO_VOICE },
   };
   private saving = new Set<keyof Settings>();
   private scanners = new Map<string, AlertScanner>();
@@ -1064,7 +1078,7 @@ class AppStore {
 
   /** Take settings returned by the backend, keeping choices that are still being saved. */
   private adopt(s: Settings): void {
-    const next = { ...s };
+    const next = { ...s, voice: { ...NO_VOICE, ...s.voice } };
     for (const k of this.saving)
       (next as unknown as Record<string, unknown>)[k] = this.settings[k];
     this.settings = next;
@@ -1135,6 +1149,16 @@ class AppStore {
     );
     // The backend names the local host in the interface language.
     await this.refreshHosts();
+  }
+
+  /** Change how speech becomes text (engine, model, language, words, server): applied, then saved. */
+  async setVoice(voice: VoiceSettings): Promise<void> {
+    this.settings.voice = voice;
+    await this.persist(
+      ["voice"],
+      () => api.setVoiceSettings($state.snapshot(this.settings.voice)),
+      t("语音设置", "the voice settings"),
+    );
   }
 
   /** Switch the terminal font and/or size (live), then save. Defaults are stored as `null`. */

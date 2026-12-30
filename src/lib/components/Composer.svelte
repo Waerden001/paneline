@@ -2,6 +2,8 @@
   import { tick, untrack } from "svelte";
   import { activePane, app, type Conn } from "$lib/stores/app.svelte";
   import { outbox } from "$lib/stores/outbox.svelte";
+  import { voice } from "$lib/stores/voice.svelte";
+  import { shortcut } from "$lib/platform";
   import { terminals } from "$lib/terminals";
   import { t } from "$lib/i18n.svelte";
 
@@ -184,6 +186,61 @@
     outbox.openForward(conn.friendId, sel);
   }
 
+  // ---- voice input ----
+  const recording = $derived(voice.phase === "recording");
+  const transcribing = $derived(voice.phase === "transcribing");
+  /** Elapsed recording time as m:ss. */
+  const clock = $derived(
+    `${Math.floor(voice.elapsed / 60)}:${String(Math.floor(voice.elapsed % 60)).padStart(2, "0")}`,
+  );
+
+  /**
+   * Put recognised text at the caret (replacing a selection). A space separates it from a
+   * Latin letter or digit next to it; Chinese text is joined as it is.
+   */
+  async function insertText(text: string) {
+    const value = conn.draft;
+    const from = ta ? ta.selectionStart : value.length;
+    const to = ta ? ta.selectionEnd : value.length;
+    const before = value.slice(0, from);
+    const after = value.slice(to);
+    const word = (c: string) => /[A-Za-z0-9]/.test(c);
+    const lead = before && word(before.slice(-1)) ? " " : "";
+    const trail = after && word(after[0]) && word(text.slice(-1)) ? " " : "";
+    app.editDraft(conn, before + lead + text + trail + after);
+    await tick();
+    if (!ta) return;
+    const caret = before.length + lead.length + text.length + trail.length;
+    ta.focus();
+    ta.setSelectionRange(caret, caret);
+  }
+
+  // The input box on screen is where recognised text goes. Another friend's chat, or this
+  // box going away, ends a recording: its words would land in the wrong place.
+  $effect(() => {
+    void conn.uid;
+    voice.target = insertText;
+    return () => {
+      voice.cancel();
+      voice.target = null;
+    };
+  });
+  $effect(() => {
+    if (raw) untrack(() => voice.cancel());
+  });
+  // Esc gives a recording up, wherever the focus is.
+  $effect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      voice.cancel();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  });
+
   function onkeydown(e: KeyboardEvent) {
     if (!ta || e.isComposing) return;
     if (
@@ -285,21 +342,143 @@
       ondblclick={resetHeight}
       onkeydown={onGripKey}
     ></div>
+    {#if voice.error}
+      <div class="voice-err" role="alert">
+        <span class="voice-err-text">{t(voice.error.zh, voice.error.en)}</span>
+        <button
+          type="button"
+          class="voice-err-x"
+          aria-label={t("关闭", "Dismiss")}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={() => voice.dismissError()}
+        >
+          ×
+        </button>
+      </div>
+    {/if}
     <div class="input-row">
       <textarea
         bind:this={ta}
         bind:value={() => conn.draft, (v) => app.editDraft(conn, v)}
         rows="1"
         class="mono"
-        placeholder={t(
-          "输入消息 — Enter 发送，⇧Enter 换行，↑ 历史",
-          "Message: Enter sends, ⇧Enter starts a new line, ↑ recalls history",
-        )}
+        placeholder={recording
+          ? t(
+              "正在听… 再点一次麦克风结束，Esc 取消",
+              "Listening… click the microphone again to finish, Esc cancels",
+            )
+          : transcribing
+            ? t("正在识别…", "Transcribing…")
+            : t(
+                "输入消息 — Enter 发送，⇧Enter 换行，↑ 历史",
+                "Message: Enter sends, ⇧Enter starts a new line, ↑ recalls history",
+              )}
         spellcheck="false"
         autocomplete="off"
         autocapitalize="off"
         {onkeydown}></textarea>
       <div class="actions">
+        <div class="voice" class:rec={recording}>
+          <button
+            type="button"
+            class="mode mic"
+            class:rec={recording}
+            aria-pressed={recording}
+            aria-label={recording
+              ? t("结束录音并识别", "Finish and transcribe")
+              : t("语音输入", "Voice input")}
+            title={recording
+              ? t(
+                  `再点一次结束并识别（${shortcut("D")}），Esc 取消`,
+                  `Click again to finish and transcribe (${shortcut("D")}); Esc cancels`,
+                )
+              : t(
+                  `语音输入：点一下开始说，再点一下结束，文字进入输入框（${shortcut("D")}）`,
+                  `Voice input: click, speak, click again; the words go into the input (${shortcut("D")})`,
+                )}
+            disabled={transcribing}
+            onmousedown={(e) => e.preventDefault()}
+            onclick={() => void voice.toggle()}
+          >
+            {#if transcribing}
+              <span class="spin" aria-hidden="true"></span>
+              <span class="mic-text">{t("识别中", "Transcribing")}</span>
+            {:else if recording}
+              <span
+                class="meter"
+                style:--level={voice.level.toFixed(2)}
+                aria-hidden="true"
+              ></span>
+              <span class="mic-text time">{clock}</span>
+            {:else}
+              <svg
+                width="13"
+                height="13"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <rect
+                  x="5.75"
+                  y="1.5"
+                  width="4.5"
+                  height="8"
+                  rx="2.25"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <path
+                  d="M3.5 7.5a4.5 4.5 0 0 0 9 0M8 12v2.5M5.5 14.5h5"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                  stroke-linecap="round"
+                />
+              </svg>
+            {/if}
+          </button>
+          {#if voice.phase === "idle"}
+            <button
+              type="button"
+              class="mode gear"
+              aria-label={t("语音设置", "Voice settings")}
+              title={t("语音设置", "Voice settings")}
+              onmousedown={(e) => e.preventDefault()}
+              onclick={() => voice.openSettings()}
+            >
+              <svg
+                width="11"
+                height="11"
+                viewBox="0 0 16 16"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                  stroke-linecap="round"
+                />
+                <circle
+                  cx="10.5"
+                  cy="4.5"
+                  r="1.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+                <circle
+                  cx="5.5"
+                  cy="11.5"
+                  r="1.6"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.4"
+                />
+              </svg>
+            </button>
+          {/if}
+        </div>
         {@render forwardButton()}
         <button
           type="button"
@@ -414,6 +593,97 @@
     align-items: flex-end;
     gap: 8px;
   }
+  /* The microphone and its settings: one control in two parts. */
+  .voice {
+    display: inline-flex;
+    align-items: center;
+  }
+  .voice .mic {
+    min-width: 30px;
+    justify-content: center;
+    padding: 0 7px;
+  }
+  .voice .gear {
+    width: 20px;
+    padding: 0;
+    justify-content: center;
+    margin-left: -1px;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    color: var(--text-3);
+  }
+  .voice:not(.rec) .mic:not(:only-child) {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+  .mic.rec,
+  .mic.rec:hover:not(:disabled) {
+    border-color: var(--red);
+    background: var(--red);
+    color: var(--on-red);
+  }
+  .mic-text {
+    font-variant-numeric: tabular-nums;
+  }
+  /* A dot that swells with what the microphone hears. */
+  .meter {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: currentColor;
+    transform: scale(calc(0.7 + var(--level, 0) * 1.1));
+    transition: transform 80ms linear;
+  }
+  .spin {
+    width: 10px;
+    height: 10px;
+    border: 1.5px solid currentColor;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: voice-spin 0.9s linear infinite;
+  }
+  @keyframes voice-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .voice-err {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding: 6px 6px 6px 10px;
+    border: 1px solid var(--err-border);
+    border-radius: 6px;
+    background: var(--err-bg);
+    color: var(--err-text);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .voice-err-text {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  .voice-err-x {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 14px;
+    line-height: 16px;
+    cursor: default;
+  }
+  .voice-err-x:hover {
+    background: var(--hover-veil);
+  }
   .actions {
     flex: none;
     display: flex;
@@ -504,8 +774,13 @@
     }
   }
   @media (max-width: 820px) {
-    .actions .fwd .fwd-label {
+    .actions .fwd .fwd-label,
+    .voice .gear,
+    .mic-text:not(.time) {
       display: none;
+    }
+    .voice:not(.rec) .mic:not(:only-child) {
+      border-radius: 6px;
     }
     .actions .mode {
       padding: 0 7px;

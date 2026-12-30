@@ -49,6 +49,14 @@ jobs:
       - name: Tests (backend, with tmux)
         working-directory: src-tauri
         run: cargo test --no-default-features --locked
+      # The speech recognition code, with whisper.cpp compiled in (no model is downloaded).
+      - name: Clippy and tests (backend with voice)
+        working-directory: src-tauri
+        env:
+          WHISPER_DONT_GENERATE_BINDINGS: "1"
+        run: |
+          cargo clippy --no-default-features --features voice --all-targets --locked -- -D warnings
+          cargo test --no-default-features --features voice --locked voice::
 
   macos:
     name: macOS (compiles, lint, unit tests)
@@ -72,9 +80,10 @@ jobs:
       # The Rust build embeds the built frontend (frontendDist = ../build).
       - name: Frontend build
         run: npm run build
+      # With `voice`, as the release is built: whisper.cpp compiles here (cmake, Xcode's clang).
       - name: Clippy
         working-directory: src-tauri
-        run: cargo clippy --all-targets --locked -- -D warnings
+        run: cargo clippy --all-targets --features voice --locked -- -D warnings
       # The end-to-end tests need tmux, which takes Homebrew a long time to provide on this
       # machine type; they run on Linux above.
       - name: Tests (without the tmux ones)
@@ -100,6 +109,10 @@ jobs:
       - run: npm ci
       - name: Frontend build
         run: npm run build
+      # With `voice`, as the release is built: whisper.cpp compiles here (cmake, MSVC), and
+      # its bindings are generated with the LLVM that the runner image ships.
       - name: Clippy
         working-directory: src-tauri
-        run: cargo clippy --locked -- -D warnings
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: cargo clippy --features voice --locked -- -D warnings

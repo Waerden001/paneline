@@ -6,6 +6,7 @@
   import { shortcut } from "$lib/platform";
   import { i18n, t } from "$lib/i18n.svelte";
   import { app } from "$lib/stores/app.svelte";
+  import { voice } from "$lib/stores/voice.svelte";
   import { PRESETS, type TerminalPreset } from "$lib/themes";
   import {
     FONTS,
@@ -269,6 +270,18 @@
           `Only fonts installed on this computer are listed. ${shortcut("0")} resets the size.`,
         )}
       </p>
+      <div class="more">
+        <button
+          type="button"
+          class="btn voice-link"
+          onclick={() => {
+            close(false);
+            voice.openSettings();
+          }}
+        >
+          {t("语音输入设置…", "Voice input settings…")}
+        </button>
+      </div>
     </div>
   {/if}
 </div>
@@ -493,5 +506,15 @@
     margin: 8px 2px 0;
     font-size: 11px;
     color: var(--text-3);
+  }
+  .more {
+    display: flex;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .voice-link {
+    height: 28px;
+    font-size: 12px;
   }
 </style>

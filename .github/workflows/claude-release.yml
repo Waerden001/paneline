@@ -69,6 +69,7 @@ jobs:
         with:
           workspaces: src-tauri -> target.noindex
       - run: npm ci
+      # The build includes whisper.cpp (cargo feature `voice`, see tauri.conf.json).
       - name: Build and package
         run: scripts/build-mac.sh --no-install
       - name: Upload
@@ -97,7 +98,11 @@ jobs:
         with:
           workspaces: src-tauri -> target.noindex
       - run: npm ci
+      # The build includes whisper.cpp (cargo feature `voice`); its bindings are generated
+      # with the LLVM that the runner image ships.
       - name: Build the installer
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
         run: npx tauri build --bundles nsis
       - name: Upload
         shell: bash
