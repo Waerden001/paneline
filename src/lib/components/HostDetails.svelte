@@ -7,13 +7,7 @@
     TestResult,
   } from "$lib/api";
   import { api } from "$lib/backend";
-  import {
-    app,
-    DEFAULT_SESSION,
-    errText,
-    isLive,
-    SESSION_RE,
-  } from "$lib/stores/app.svelte";
+  import { app, errText, isLive, LINK_SESSION } from "$lib/stores/app.svelte";
   import TestResultView from "./TestResultView.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import ErrorView from "./ErrorView.svelte";
@@ -25,12 +19,51 @@
   let detailsError = $state<string | null>(null);
   let testing = $state(false);
   let test = $state<TestResult | null>(null);
-  let session = $state(DEFAULT_SESSION);
   let connecting = $state(false);
   let showAllIds = $state(false);
 
-  const sessionValid = $derived(SESSION_RE.test(session));
   const IDS_SHOWN = 2;
+  /** This machine's own tmux: nothing for ssh to resolve or test. */
+  const local = $derived(host.target.kind === "local");
+
+  // ---- the `paneline` command on the host (agents prepare forward cards with it) ----
+  let cli = $state<"unknown" | "checking" | "yes" | "no" | "error">("unknown");
+  let cliError = $state<string | null>(null);
+  let installing = $state(false);
+  let cliReq = 0;
+
+  async function checkCli() {
+    const req = ++cliReq;
+    cli = "checking";
+    cliError = null;
+    try {
+      const ok = await api.cliInstalled(host.target);
+      if (req === cliReq) cli = ok ? "yes" : "no";
+    } catch (e) {
+      if (req === cliReq) {
+        cli = "error";
+        cliError = errText(e);
+      }
+    }
+  }
+
+  async function installCli() {
+    if (installing) return;
+    const req = ++cliReq;
+    installing = true;
+    cliError = null;
+    try {
+      await api.installCli(host.target);
+      if (req === cliReq) await checkCli();
+    } catch (e) {
+      if (req === cliReq) {
+        cli = "error";
+        cliError = errText(e);
+      }
+    } finally {
+      installing = false;
+    }
+  }
 
   // ---- tmux sessions on the host ----
   let sessions = $state<SessionInfo[] | null>(null);
@@ -71,18 +104,26 @@
     sessions = null;
     sessionsError = null;
     killError = null;
-    api
-      .resolveHost(target)
-      .then((d) => {
-        if (!cancelled) details = d;
-      })
-      .catch((e) => {
-        if (!cancelled) detailsError = errText(e);
-      });
+    cliReq++;
+    cli = "unknown";
+    cliError = null;
+    installing = false;
+    if (target.kind !== "local")
+      api
+        .resolveHost(target)
+        .then((d) => {
+          if (!cancelled) details = d;
+        })
+        .catch((e) => {
+          if (!cancelled) detailsError = errText(e);
+        });
     // Only hosts where ssh has worked before get an automatic listing: others may be git-only
-    // servers that reject commands (and echo Paneline's script back in a long error).
+    // servers that reject commands (and echo PaneLine's script back in a long error).
     untrack(() => {
-      if (app.isWorking(host.id)) void loadSessions();
+      if (app.isWorking(host.id)) {
+        void loadSessions();
+        void checkCli();
+      }
     });
     return () => {
       cancelled = true;
@@ -99,7 +140,8 @@
       const list = await api.listSessions(target);
       app.markWorking(id);
       if (req === sessionsReq) {
-        sessions = list;
+        // The host link's own idle session is not something to chat with.
+        sessions = list.filter((x) => x.name !== LINK_SESSION);
         sessionsError = null;
       }
     } catch (e) {
@@ -112,10 +154,18 @@
     }
   }
 
-  /** Paneline's live connection to `name` on this host, if any. */
+  /** PaneLine's live chat connection to `name` on this host, if any. */
   function ours(name: string) {
     const c = app.connFor(host.target, name);
     return c && isLive(c) ? c : undefined;
+  }
+
+  /** The friend whose agent owns tmux session `name` on this host, if it has been added. */
+  function friendFor(name: string) {
+    const a = app
+      .agentsOn(host.id)
+      .find((x) => x.sessions.includes(name) || x.key === name);
+    return app.friendOfAgent(host.id, a?.key ?? name);
   }
 
   function ago(unix: number): string {
@@ -147,7 +197,7 @@
     const others = s.attached - (mine ? 1 : 0);
     let m = `This ends every program running in it (${plural(s.windows, "window")}): shells, editors, builds, Claude Code. It can’t be undone.`;
     if (mine)
-      m += " Paneline is connected to this session: that connection will end.";
+      m += " PaneLine is connected to this session: that connection will end.";
     if (others > 0)
       m += ` ${others === 1 ? "Another client is" : `${others} other clients are`} attached and will be detached.`;
     return m;
@@ -166,6 +216,7 @@
     } finally {
       killing = null;
     }
+    api.refreshRoster(id).catch(() => {});
     if (host.id === id) await loadSessions();
   }
 
@@ -195,19 +246,15 @@
     }
   }
 
+  /** Make the session's agent a friend (if it isn't one) and open its chat. */
   async function open(name: string) {
     if (connecting) return;
     connecting = true;
     try {
-      await app.open(host, name);
+      await app.openSession(host, name);
     } finally {
       connecting = false;
     }
-  }
-
-  function connect(e?: SubmitEvent) {
-    e?.preventDefault();
-    if (sessionValid) void open(session);
   }
 </script>
 
@@ -219,7 +266,9 @@
         <p class="sub">
           {host.source === "sshConfig"
             ? "From ~/.ssh/config"
-            : "Saved connection"}
+            : host.source === "local"
+              ? "This machine’s own tmux (no ssh)"
+              : "Saved connection"}
           {#if app.isHidden(host.id)}
             · Hidden from the host list
             <button
@@ -234,7 +283,9 @@
       </div>
     </header>
 
-    {#if detailsError}
+    {#if local}
+      <!-- nothing to resolve -->
+    {:else if detailsError}
       <div class="resolve">
         <div class="resolve-title">
           Couldn’t read this host’s ssh settings (ssh -G)
@@ -286,35 +337,21 @@
       </dl>
     {/if}
 
-    <form class="actions" onsubmit={connect}>
-      <label class="session">
-        <span>Session</span>
-        <input
-          class="input mono"
-          bind:value={session}
-          spellcheck="false"
-          autocomplete="off"
-          aria-invalid={!sessionValid}
-          title="tmux session name: letters, digits, - _ ."
-        />
-      </label>
-      <div class="spacer"></div>
-      <button type="button" class="btn" onclick={runTest} disabled={testing}>
-        {testing ? "Testing…" : "Test"}
-      </button>
+    <div class="actions">
       <button
-        type="submit"
-        class="btn primary"
-        disabled={!sessionValid || connecting}
+        type="button"
+        class="btn"
+        onclick={() => (app.dialog = { kind: "addFriends", hostId: host.id })}
       >
-        Connect
+        添加这台主机上的会话…
       </button>
-    </form>
-    {#if !sessionValid}
-      <p class="field-error">
-        Session names may contain letters, digits, “-”, “_” and “.”.
-      </p>
-    {/if}
+      <div class="spacer"></div>
+      {#if !local}
+        <button type="button" class="btn" onclick={runTest} disabled={testing}>
+          {testing ? "Testing…" : "Test"}
+        </button>
+      {/if}
+    </div>
 
     {#if testing}
       <p class="testing">
@@ -324,6 +361,59 @@
     {:else if test}
       <TestResultView result={test} target={host.target} hostId={host.id} />
     {/if}
+
+    <section class="cli" aria-label="paneline 命令">
+      <div class="cli-line">
+        <span class="cli-name">paneline 命令：</span>
+        {#if cli === "yes"}
+          <span class="cli-state ok">已安装</span>
+        {:else if cli === "no"}
+          <span class="cli-state">未安装</span>
+        {:else if cli === "checking"}
+          <span class="cli-state">
+            <span class="spinner sm" aria-hidden="true"></span>检查中…
+          </span>
+        {:else if cli === "error"}
+          <span class="cli-state bad">检查失败</span>
+        {:else}
+          <span class="cli-state">未检查</span>
+        {/if}
+        <div class="spacer"></div>
+        {#if cli === "unknown" || cli === "error"}
+          <button
+            type="button"
+            class="btn sm"
+            disabled={installing}
+            onclick={checkCli}
+          >
+            检查
+          </button>
+        {/if}
+        {#if cli !== "checking"}
+          <button
+            type="button"
+            class="btn sm"
+            disabled={installing}
+            onclick={installCli}
+          >
+            {installing ? "安装中…" : cli === "yes" ? "更新" : "安装"}
+          </button>
+        {/if}
+      </div>
+      <p class="cli-hint">
+        装好后，这台主机上的 agent 可以运行 <code>
+          paneline send &lt;好友&gt; -f &lt;文件&gt;
+        </code> 把文稿备成一张待发送卡片；这条命令本身不会投递任何东西，仍由你在“待发送”里确认。
+      </p>
+      {#if cliError}
+        <ErrorView
+          title="paneline 命令"
+          text={cliError}
+          target={host.target}
+          hostId={host.id}
+        />
+      {/if}
+    </section>
 
     <section class="sessions" aria-labelledby="sessions-title">
       <div class="sec-head">
@@ -372,28 +462,27 @@
         </p>
       {:else if sessions.length === 0}
         <p class="sess-empty">
-          No tmux sessions on this host. Connect starts “{sessionValid
-            ? session
-            : DEFAULT_SESSION}”.
+          No tmux sessions on this host. “新建好友” starts one.
         </p>
       {:else}
         <ul class="sess-list" class:stale={sessionsLoading}>
           {#each sessions as s (s.name)}
             {@const mine = ours(s.name)}
+            {@const friend = friendFor(s.name)}
             <li class="sess" class:mine>
               <div class="sess-info">
                 <div class="sess-line">
                   <span class="sess-name mono" title={s.name}>{s.name}</span>
                   {#if mine}<span
                       class="tag pl"
-                      title="Paneline is connected to this session"
+                      title="PaneLine is connected to this session"
                     >
-                      Paneline
+                      PaneLine
                     </span>{/if}
                   {#if s.attached > 0}
                     <span
                       class="tag att"
-                      title={`${plural(s.attached, "client")} attached${mine ? " (incl. Paneline)" : ""}`}
+                      title={`${plural(s.attached, "client")} attached${mine ? " (incl. PaneLine)" : ""}`}
                     >
                       attached{s.attached > 1 ? ` · ${s.attached}` : ""}
                     </span>
@@ -413,13 +502,13 @@
               <button
                 type="button"
                 class="btn sm"
-                title={mine
-                  ? "Show Paneline’s connection to this session"
-                  : `Connect to “${s.name}”`}
+                title={friend
+                  ? `打开与 “${friend.name}” 的聊天`
+                  : `把 “${s.name}” 加为好友并打开聊天`}
                 disabled={connecting}
                 onclick={() => open(s.name)}
               >
-                {mine ? "Show" : "Attach"}
+                {friend ? "打开" : "加为好友并打开"}
               </button>
               <button
                 type="button"
@@ -532,23 +621,8 @@
     align-items: center;
     gap: 8px;
   }
-  .session {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--text-2);
-  }
-  .session input {
-    width: 140px;
-  }
   .spacer {
     flex: 1;
-  }
-  .field-error {
-    margin: -12px 0 0 62px;
-    color: var(--red);
-    font-size: 12px;
   }
   .testing {
     display: flex;
@@ -585,6 +659,48 @@
   }
   .more:hover {
     text-decoration: underline;
+  }
+  .cli {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+  .cli-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    font-size: 13px;
+  }
+  .cli-name {
+    color: var(--text-2);
+  }
+  .cli-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+    font-weight: 500;
+  }
+  .cli-state.ok {
+    color: #17733d;
+  }
+  .cli-state.bad {
+    color: var(--red);
+  }
+  .cli-hint {
+    margin: 0;
+    color: var(--text-3);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+  .cli-hint code {
+    font-family: var(--mono);
+    font-size: 11.5px;
+    color: var(--text-2);
   }
   .sessions {
     display: flex;

@@ -105,15 +105,15 @@
       {#if conn.status === "connecting" || conn.status === "reconnecting"}
         <span class="spinner" aria-hidden="true"></span>
         <span>
-          {conn.status === "connecting" ? "Connecting to" : "Reconnecting to"}
+          {conn.status === "connecting" ? "正在连接" : "正在重新连接"}
           {conn.label}…
         </span>
       {:else if conn.status === "error"}
-        <span>Could not connect to {conn.label}.</span>
+        <span>无法连接 {conn.label}。</span>
       {:else if conn.status === "disconnected"}
-        <span>Disconnected.</span>
+        <span>已断开。</span>
       {:else}
-        <span>Waiting for tmux…</span>
+        <span>等待 tmux…</span>
       {/if}
     </div>
   {/if}

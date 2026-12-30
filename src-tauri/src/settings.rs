@@ -1,5 +1,5 @@
 //! Small per-Mac app settings in <app config dir>/settings.json
-//! (~/Library/Application Support/dev.bobchou.paneline/settings.json on macOS).
+//! (~/Library/Application Support/dev.waerden.paneline/settings.json on macOS).
 use crate::error::AppResult;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

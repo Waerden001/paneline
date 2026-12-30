@@ -1,6 +1,8 @@
 <script lang="ts">
   import { tick, untrack } from "svelte";
-  import { app, type Conn } from "$lib/stores/app.svelte";
+  import { activePane, app, type Conn } from "$lib/stores/app.svelte";
+  import { outbox } from "$lib/stores/outbox.svelte";
+  import { terminals } from "$lib/terminals";
   import QuickKeys from "./QuickKeys.svelte";
 
   let { conn }: { conn: Conn } = $props();
@@ -70,6 +72,16 @@
     if (!ok && conn.draft === "") app.setDraft(conn, text);
   }
 
+  /** Forward what is selected in the terminal (or nothing yet) to other friends. */
+  function forward() {
+    const p = activePane(conn);
+    const sel =
+      conn.id && p
+        ? (terminals.get(conn.id, p.id)?.term.getSelection() ?? "")
+        : "";
+    outbox.openForward(conn.friendId, sel);
+  }
+
   function onkeydown(e: KeyboardEvent) {
     if (!ta || e.isComposing) return;
     if (
@@ -105,23 +117,42 @@
     <div class="spacer"></div>
     <button
       type="button"
+      class="mode fwd"
+      title="转发：把终端里选中的文字或一份文稿交给其他好友（先进入待发送，确认后才发出）"
+      onmousedown={(e) => e.preventDefault()}
+      onclick={forward}
+    >
+      <svg width="12" height="12" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          d="M9.5 3.5L14 8l-4.5 4.5M14 8H6.5A4.5 4.5 0 0 0 2 12.5"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
+      转发
+    </button>
+    <button
+      type="button"
       class="mode"
       class:on={raw}
       aria-pressed={raw}
-      title="Raw mode: keys go straight to the terminal (Ctrl+`)"
+      title="直通模式：按键直接发给终端（Ctrl+`）"
       disabled={!connected}
       onmousedown={(e) => e.preventDefault()}
       onclick={() => app.toggleRaw()}
     >
-      <span class="led" aria-hidden="true"></span>Raw <kbd>⌃`</kbd>
+      <span class="led" aria-hidden="true"></span>直通 <kbd>⌃`</kbd>
     </button>
   </div>
   {#if raw}
     <!-- The input line is hidden in raw mode (keys go to the terminal); its draft is kept. -->
     <div class="raw-bar" role="status">
       <span class="led" aria-hidden="true"></span>
-      <span class="raw-text">Raw mode — keys go straight to the terminal</span>
-      <span class="raw-hint"><kbd>⌃`</kbd> to switch back</span>
+      <span class="raw-text">直通模式 — 按键直接发给终端</span>
+      <span class="raw-hint"><kbd>⌃`</kbd> 切回输入框</span>
       <div class="spacer"></div>
       <button
         type="button"
@@ -130,7 +161,7 @@
         onmousedown={(e) => e.preventDefault()}
         onclick={() => app.toggleRaw()}
       >
-        Use input line
+        用输入框
       </button>
     </div>
   {:else}
@@ -140,7 +171,7 @@
         bind:value={() => conn.draft, (v) => app.editDraft(conn, v)}
         rows="1"
         class="mono"
-        placeholder="Type a command — Enter to send, ⇧Enter for a new line, ↑ for history"
+        placeholder="输入消息 — Enter 发送，⇧Enter 换行，↑ 历史"
         spellcheck="false"
         autocomplete="off"
         autocapitalize="off"
@@ -148,12 +179,12 @@
       <button
         type="button"
         class="btn primary send"
-        title="Send (Enter)"
+        title="发送（Enter）"
         disabled={!connected}
         onmousedown={(e) => e.preventDefault()}
         onclick={submit}
       >
-        Send
+        发送
       </button>
     </div>
   {/if}

@@ -11,7 +11,7 @@
 //!
 //! Also here: the formats we ask tmux for (`list-windows -F`, `list-panes -F`, `display -p`) and
 //! their parsers, plus command-line helpers (quoting, hex `send-keys`, id validation).
-use crate::types::{PaneInfo, WindowInfo};
+use crate::types::{AgentInfo, PaneInfo, WindowInfo};
 
 /// One command reply (`%begin` .. `%end`/`%error`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,6 +535,291 @@ pub fn restore_data(st: &PaneState, main: &[Vec<u8>], saved_normal: &[Vec<u8>]) 
     out
 }
 
+// ---------- roster (all agents on a host) ----------
+
+/// The idle session every host link attaches to. Never listed as an agent.
+pub const LINK_SESSION: &str = "_paneline";
+
+/// `list-panes -a -F` format for the roster; title last (it may contain anything).
+pub fn roster_format() -> String {
+    [
+        "#{session_name}",
+        "#{session_group}",
+        "#{session_attached}",
+        "#{session_created}",
+        "#{session_activity}",
+        "#{window_id}",
+        "#{window_active}",
+        "#{window_activity}",
+        "#{window_bell_flag}",
+        "#{pane_id}",
+        "#{pane_active}",
+        "#{pane_current_command}",
+        "#{pane_current_path}",
+        "#{@paneline_id}",
+        "#{pane_title}",
+    ]
+    .join(&SEP.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RosterRow {
+    pub session: String,
+    pub group: String,
+    pub attached: u32,
+    pub created: i64,
+    pub session_activity: i64,
+    pub window: String,
+    pub window_active: bool,
+    pub window_activity: i64,
+    pub bell: bool,
+    pub pane: String,
+    pub pane_active: bool,
+    pub command: String,
+    pub cwd: String,
+    pub aid: String,
+    pub title: String,
+}
+
+pub fn parse_roster_line(line: &[u8]) -> Option<RosterRow> {
+    let s = String::from_utf8_lossy(line);
+    let f: Vec<&str> = s.trim_end_matches('\r').splitn(15, SEP).collect();
+    if f.len() != 15 || f[0].is_empty() || !is_window_id(f[5]) || !is_pane_id(f[9]) {
+        return None;
+    }
+    Some(RosterRow {
+        session: f[0].to_string(),
+        group: f[1].to_string(),
+        attached: f[2].parse().ok()?,
+        created: f[3].parse().ok()?,
+        session_activity: f[4].parse().unwrap_or(0),
+        window: f[5].to_string(),
+        window_active: f[6] == "1",
+        window_activity: f[7].parse().unwrap_or(0),
+        bell: f[8] == "1",
+        pane: f[9].to_string(),
+        pane_active: f[10] == "1",
+        command: f[11].to_string(),
+        cwd: f[12].to_string(),
+        aid: f[13].to_string(),
+        title: f[14].to_string(),
+    })
+}
+
+/// `list-panes -a` rows -> one agent per session group (or lone session), sorted by key.
+/// Sessions of one group share their windows, so each pane shows up once per member session.
+/// `working` and `turn_end` are left unset: they need history (see `roster::Tracker`).
+pub fn build_roster(lines: &[Vec<u8>]) -> Vec<AgentInfo> {
+    use std::collections::BTreeMap;
+    let mut by_key: BTreeMap<String, Vec<RosterRow>> = BTreeMap::new();
+    for row in lines.iter().filter_map(|l| parse_roster_line(l)) {
+        if row.session == LINK_SESSION {
+            continue;
+        }
+        let key = if row.group.is_empty() {
+            row.session.clone()
+        } else {
+            row.group.clone()
+        };
+        by_key.entry(key).or_default().push(row);
+    }
+    by_key
+        .into_iter()
+        .map(|(key, rows)| {
+            // Member sessions, most recently used first (then by name, so the order is stable).
+            let mut members: Vec<&RosterRow> = Vec::new();
+            for r in &rows {
+                if !members.iter().any(|m| m.session == r.session) {
+                    members.push(r);
+                }
+            }
+            members.sort_by(|a, b| {
+                b.session_activity
+                    .cmp(&a.session_activity)
+                    .then_with(|| a.session.cmp(&b.session))
+            });
+            let first = members[0].session.clone();
+            let mut windows: Vec<&str> = rows.iter().map(|r| r.window.as_str()).collect();
+            windows.sort_unstable();
+            windows.dedup();
+            // What you would see on attaching: the active pane of the first member's active window.
+            let mine = || rows.iter().filter(|r| r.session == first);
+            let shown = mine()
+                .find(|r| r.window_active && r.pane_active)
+                .or_else(|| mine().find(|r| r.pane_active))
+                .or_else(|| mine().next())
+                .unwrap_or(&rows[0]);
+            AgentInfo {
+                sessions: members.iter().map(|m| m.session.clone()).collect(),
+                aid: rows
+                    .iter()
+                    .map(|r| r.aid.as_str())
+                    .find(|a| !a.is_empty())
+                    .map(str::to_string),
+                attached: members.iter().map(|m| m.attached).sum(),
+                created: members.iter().map(|m| m.created).min().unwrap_or(0),
+                activity: rows.iter().map(|r| r.window_activity).max().unwrap_or(0),
+                working: false,
+                turn_end: None,
+                bell: rows.iter().any(|r| r.bell),
+                pane_id: shown.pane.clone(),
+                command: shown.command.clone(),
+                cwd: shown.cwd.clone(),
+                title: shown.title.clone(),
+                windows: windows.len() as u32,
+                key,
+            }
+        })
+        .collect()
+}
+
+/// A friend id as written to `@paneline_id` (a uuid: hex digits and dashes).
+pub fn is_agent_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+}
+
+/// `new-session -c` argument for a working directory typed by the user. tmux resolves a
+/// relative path against the control client's directory, which is the home directory over ssh,
+/// so `~/x` becomes `x`. None = start in the home directory.
+pub fn start_dir_arg(cwd: &str) -> Result<Option<String>, String> {
+    let d = cwd.trim();
+    if d.chars().any(char::is_control) {
+        return Err("目录里有控制字符".into());
+    }
+    let d = match d {
+        "" | "~" | "~/" => return Ok(None),
+        _ => d.strip_prefix("~/").unwrap_or(d),
+    };
+    if d.starts_with('~') {
+        return Err("只支持 ~/（你自己的主目录）".into());
+    }
+    // `#` starts a tmux format in `-c`.
+    Ok(Some(quote(&d.replace('#', "##"))))
+}
+
+// ---------- is the pane waiting on a menu? (checked before forwarding a message) ----------
+
+/// Shells: a pane running one of these is not an agent, and text entered there would be run
+/// as commands.
+pub fn is_shell(command: &str) -> bool {
+    matches!(
+        command.trim_start_matches('-'),
+        "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh" | "tcsh" | "csh" | "ash" | "nu"
+    )
+}
+
+/// The text of a line after its indent and any box border, split into (cursor, rest) when it
+/// starts with a selection cursor (`❯`, `›` or `>`).
+fn cursor_line(line: &str) -> Option<&str> {
+    let t = line.trim_start_matches([' ', '\t', '│', '┃', '|']);
+    ["❯", "›", ">"].iter().find_map(|c| t.strip_prefix(c))
+}
+
+/// `N. text` -> N.
+fn option_number(text: &str) -> Option<u32> {
+    let t = text.trim_start_matches([' ', '\t', '│', '┃', '|']);
+    let digits: String = t.chars().take_while(char::is_ascii_digit).collect();
+    let rest = t[digits.len()..].strip_prefix('.')?;
+    if digits.is_empty() || !rest.starts_with(' ') || rest.trim().is_empty() {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// Whether the visible screen of a pane ends in a prompt on which Enter would *choose*
+/// something: a numbered selection menu with its cursor on an option (the permission and plan
+/// prompts of Claude Code and Codex look like this), or a yes/no question. Returns the lines
+/// of the prompt, for showing to the user.
+///
+/// It looks at shape only, not at wording or at which program runs: the bottom-most line that
+/// starts with a cursor (`❯ › >`) must be a numbered option, directly followed by the next
+/// number. An input box below a finished menu, or a numbered list someone typed earlier, has a
+/// plain cursor line under it and doesn't match.
+pub fn approval_menu(screen: &str) -> Option<String> {
+    let lines: Vec<&str> = screen.lines().map(str::trim_end).collect();
+    let last = lines.iter().rposition(|l| !l.is_empty())?;
+    let lines = &lines[..=last];
+
+    if let Some(i) = lines.iter().rposition(|l| cursor_line(l).is_some())
+        && let Some(n) = cursor_line(lines[i]).and_then(option_number)
+    {
+        let next = lines[i + 1..]
+            .iter()
+            .filter(|l| !l.is_empty())
+            .take(2)
+            .any(|l| cursor_line(l).is_none() && option_number(l) == Some(n + 1));
+        if next {
+            // The question is usually just above the options.
+            let from = lines[..i]
+                .iter()
+                .rposition(|l| !l.is_empty())
+                .filter(|&q| i - q <= 2 && n == 1)
+                .unwrap_or(i);
+            let to = (i + 6).min(lines.len());
+            let text: Vec<&str> = lines[from..to]
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| !l.is_empty())
+                .collect();
+            return Some(text.join("\n"));
+        }
+    }
+
+    let tail = lines[last].to_lowercase();
+    ["(y/n)", "[y/n]", "(yes/no)", "[yes/no]"]
+        .iter()
+        .any(|q| tail.contains(q))
+        .then(|| lines[last].trim().to_string())
+}
+
+// ---------- cards left by `paneline send` ----------
+
+/// Agents hand messages over as tmux buffers with this name prefix (see resources/paneline.sh).
+pub const OUTBOX_PREFIX: &str = "paneline-out-";
+
+/// A buffer name we are willing to put into a command: the prefix, then digits and dashes.
+pub fn is_outbox_buffer(name: &str) -> bool {
+    name.strip_prefix(OUTBOX_PREFIX).is_some_and(|id| {
+        !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    pub from: String,
+    pub to: String,
+    pub source: Option<String>,
+    pub body: String,
+}
+
+/// Decode a card: base64 of `paneline-card v1`, `key: value` header lines, a blank line, the text.
+pub fn parse_card(b64: &str) -> Option<Card> {
+    use base64::Engine as _;
+    let compact: String = b64.chars().filter(|c| !c.is_whitespace()).collect();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(compact)
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+    let rest = text.strip_prefix("paneline-card v1\n")?;
+    let (head, body) = rest.split_once("\n\n")?;
+    let field = |k: &str| {
+        head.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix(':'))
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let body = body.trim_end().to_string();
+    if body.trim().is_empty() {
+        return None;
+    }
+    Some(Card {
+        from: field("from")?,
+        to: field("to")?,
+        source: field("source"),
+        body,
+    })
+}
+
 // ---------- command-line helpers ----------
 
 /// Quote an argument for the tmux command parser (single quotes; `'` as `'\''`).
@@ -561,13 +846,19 @@ pub fn send_keys_commands(pane: &str, data: &[u8], chunk: usize) -> Vec<String> 
 /// Remote command for one connection. POSIX sh (wrapped in `sh -c` so the login shell
 /// doesn't matter). Prefers a user-installed tmux in ~/.local/bin, and fails with a clear
 /// message (on stderr, shown verbatim by the UI) when tmux is missing or older than 3.0,
-/// whose control mode lacks the commands and formats Paneline uses. `-u` forces UTF-8
+/// whose control mode lacks the commands and formats PaneLine uses. `-u` forces UTF-8
 /// output: without a UTF-8 locale tmux rewrites control characters (our `\x1f` field
 /// separator) and non-ASCII text as `_`. A missing locale is set to C.UTF-8 so programs in
 /// new panes get UTF-8 too (a GUI app's ssh sends no LANG).
 /// `session` must already be validated with `is_valid_session` (no quotes or spaces).
 pub fn attach_command(session: &str) -> String {
     remote_tmux(&format!("exec tmux -u -C new-session -A -s {session}"))
+}
+
+/// Like `attach_command`, but fails when the session doesn't exist instead of creating it
+/// (`=` asks tmux for an exact name match).
+pub fn attach_existing_command(session: &str) -> String {
+    remote_tmux(&format!("exec tmux -u -C attach-session -t ={session}"))
 }
 
 /// `sh -c '<preamble>; <body>'` where the preamble puts ~/.local/bin first on PATH, fails
@@ -577,9 +868,9 @@ pub fn remote_tmux(body: &str) -> String {
     debug_assert!(!body.contains('\''));
     format!(
         "sh -c 'PATH=\"$HOME/.local/bin:$PATH\"; \
-v=$(tmux -V 2>/dev/null) || {{ echo \"Paneline: tmux is not installed on this host.\" >&2; exit 97; }}; \
+v=$(tmux -V 2>/dev/null) || {{ echo \"PaneLine: tmux is not installed on this host.\" >&2; exit 97; }}; \
 case \"$v\" in \"tmux 0.\"*|\"tmux 1.\"*|\"tmux 2.\"*) \
-echo \"Paneline: $v on this host is too old. Paneline needs tmux 3.0 or newer (tested with 3.6a).\" >&2; exit 98;; esac; \
+echo \"PaneLine: $v on this host is too old. PaneLine needs tmux 3.0 or newer (tested with 3.6a).\" >&2; exit 98;; esac; \
 [ -n \"$LC_ALL$LC_CTYPE$LANG\" ] || export LANG=C.UTF-8; \
 {body}'"
     )
@@ -685,6 +976,179 @@ pub fn input_bytes(text: &str, bracketed: bool, submit: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menus_that_enter_would_answer() {
+        // Claude Code, plan approval (as captured from a real pane).
+        let claude = "\
+ Claude has written up a plan and is ready to execute. Would you like to proceed?
+
+ ❯ 1. Yes, and use auto mode
+   2. Yes, manually approve edits
+   3. Tell Claude what to change
+      shift+tab to approve with this feedback
+ ↓ 36 more lines
+ ctrl+g to edit in Vim · ~/.claude/plans/x.md
+";
+        let m = approval_menu(claude).unwrap();
+        assert!(m.starts_with("Claude has written up a plan"));
+        assert!(m.contains("❯ 1. Yes, and use auto mode") && m.contains("2. Yes, manually"));
+
+        // Claude Code, tool permission inside a box; the cursor moved to the second option.
+        let boxed = "\
+╭──────────────────────────────╮
+│ Bash command                 │
+│   rm -rf build               │
+│ Do you want to proceed?      │
+│   1. Yes                     │
+│ ❯ 2. Yes, and don't ask again│
+│   3. No (esc)                │
+╰──────────────────────────────╯
+";
+        assert!(approval_menu(boxed).unwrap().contains("❯ 2. Yes"));
+
+        // Codex.
+        let codex = "\
+  Would you like to run the following command?
+
+  $ cargo test
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `cargo test` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+";
+        assert!(approval_menu(codex).unwrap().contains("› 1. Yes, proceed"));
+
+        assert_eq!(
+            approval_menu("Overwrite the file? [y/N] \n\n").as_deref(),
+            Some("Overwrite the file? [y/N]")
+        );
+    }
+
+    #[test]
+    fn screens_that_take_a_message() {
+        // Claude Code idle: an empty input box under the last answer.
+        let idle = "\
+✻ Cogitated for 1m 1s
+──────────────────────
+❯ 
+──────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle)
+";
+        assert_eq!(approval_menu(idle), None);
+        // Codex with a numbered list typed earlier, and its input line below.
+        let codex = "\
+› 1. 先确认目标平台
+  2. 再列出依赖
+
+• Working (12s • esc to interrupt)
+
+› Ask Codex to do anything
+
+  GPT · /data/x
+";
+        assert_eq!(approval_menu(codex), None);
+        // A numbered list in an answer, a quote, a lone option, an empty screen.
+        assert_eq!(approval_menu("1. first\n2. second\n❯ \n"), None);
+        assert_eq!(approval_menu("> 1. quoted\nplain text\n"), None);
+        assert_eq!(approval_menu("❯ 1. only one\n\nfooter\n"), None);
+        assert_eq!(approval_menu("\n\n"), None);
+        // A draft in the input box that starts with a numbered list is left alone too:
+        // pasting would mix into it.
+        assert!(approval_menu("❯ 1. my draft\n  2. second point\n").is_some());
+
+        assert!(is_shell("bash") && is_shell("-zsh") && !is_shell("claude") && !is_shell("codex"));
+    }
+
+    #[test]
+    fn cards() {
+        use base64::Engine as _;
+        let enc = |t: &str| base64::engine::general_purpose::STANDARD.encode(t);
+        let c = parse_card(&enc(
+            "paneline-card v1\nfrom: planner\nto: builder\nsource: /a/drafts/x.md\n\n第一行\n\n第二行\n\n",
+        ))
+        .unwrap();
+        assert_eq!((c.from.as_str(), c.to.as_str()), ("planner", "builder"));
+        assert_eq!(c.source.as_deref(), Some("/a/drafts/x.md"));
+        assert_eq!(c.body, "第一行\n\n第二行");
+        // from stdin: no source; base64 that was wrapped still decodes
+        let wrapped = enc("paneline-card v1\nfrom: a\nto: b\nsource: \n\nhi").replace("Y", "Y\n");
+        let c = parse_card(&wrapped).unwrap();
+        assert_eq!((c.source, c.body.as_str()), (None, "hi"));
+        for bad in [
+            "not base64!",
+            &enc("something else\n\nhi"),
+            &enc("paneline-card v1\nfrom: a\n\nhi"), // no recipient
+            &enc("paneline-card v1\nfrom: a\nto: b\n\n  \n"), // no text
+        ] {
+            assert_eq!(parse_card(bad), None);
+        }
+        assert!(is_outbox_buffer("paneline-out-1798556049-4242"));
+        assert!(!is_outbox_buffer("paneline-out-"));
+        assert!(!is_outbox_buffer("paneline-out-1;kill-server"));
+        assert!(!is_outbox_buffer("paneline-0f3a"));
+    }
+
+    #[test]
+    fn roster_groups_sessions() {
+        let w = |s: &str| s.replace('|', "\u{1f}").into_bytes();
+        let lines = vec![
+            // group "api": two sessions sharing one window; api-13 was used last
+            w("api-12|api|0|100|500|@3|1|900|0|%13|1|claude|/data/api||✳ plan"),
+            w("api-13|api|1|200|700|@3|1|900|0|%13|1|claude|/data/api||✳ plan"),
+            // lone session, two windows, the second active and ringing; tagged
+            w("solo||0|50|60|@1|0|300|0|%1|1|bash|/home|abc-1|host"),
+            w("solo||0|50|60|@2|1|800|1|%2|0|vim|/tmp|abc-1|x"),
+            w("solo||0|50|60|@2|1|800|1|%4|1|codex|/work|abc-1|⠸ a|b"),
+            // the link's own session and junk are dropped
+            w("_paneline||1|1|1|@9|1|1|0|%9|1|bash|/home||h"),
+            w("garbage"),
+            w("x_y"),
+        ];
+        let r = build_roster(&lines);
+        assert_eq!(r.len(), 2);
+        let le = &r[0];
+        assert_eq!(le.key, "api");
+        assert_eq!(le.sessions, ["api-13", "api-12"]);
+        assert_eq!(
+            (le.attached, le.created, le.activity, le.windows),
+            (1, 100, 900, 1)
+        );
+        assert_eq!(
+            (le.pane_id.as_str(), le.command.as_str()),
+            ("%13", "claude")
+        );
+        assert_eq!(le.title, "✳ plan");
+        assert!(le.aid.is_none() && !le.bell);
+        let solo = &r[1];
+        assert_eq!(solo.key, "solo");
+        assert_eq!((solo.windows, solo.activity, solo.bell), (2, 800, true));
+        assert_eq!(solo.pane_id, "%4");
+        assert_eq!(
+            (solo.command.as_str(), solo.cwd.as_str()),
+            ("codex", "/work")
+        );
+        assert_eq!(solo.title, "⠸ a\u{1f}b");
+        assert_eq!(solo.aid.as_deref(), Some("abc-1"));
+        assert!(is_agent_id("0f3a-9") && !is_agent_id("x y") && !is_agent_id(""));
+    }
+
+    #[test]
+    fn start_dirs() {
+        assert_eq!(start_dir_arg(" ").unwrap(), None);
+        assert_eq!(start_dir_arg("~").unwrap(), None);
+        assert_eq!(start_dir_arg("~/a b").unwrap().unwrap(), "'a b'");
+        assert_eq!(start_dir_arg("/data/x#1").unwrap().unwrap(), "'/data/x##1'");
+        assert_eq!(start_dir_arg("it's").unwrap().unwrap(), "'it'\\''s'");
+        assert!(start_dir_arg("~bob/x").is_err());
+        assert!(start_dir_arg("a\nb").is_err());
+        assert!(
+            attach_existing_command("songbook-54")
+                .ends_with("exec tmux -u -C attach-session -t =songbook-54'")
+        );
+    }
 
     #[test]
     fn session_lines() {

@@ -1,5 +1,5 @@
 //! SSH: host discovery, manual-command parsing, saved connections, connection test,
-//! and building the `ssh` process. Paneline ALWAYS runs the system `ssh` binary so
+//! and building the `ssh` process. PaneLine ALWAYS runs the system `ssh` binary so
 //! that "works in my terminal" == "works in the app".
 //!
 //! OWNER: agent "ssh". Public signatures below are the contract; keep them.
@@ -25,13 +25,13 @@ pub fn ssh_program() -> PathBuf {
                 return p;
             }
         }
-        return PathBuf::from("ssh.exe");
+        PathBuf::from("ssh.exe")
     }
     #[cfg(not(windows))]
     PathBuf::from("ssh")
 }
 
-/// Options Paneline adds to every ssh invocation. They must not change *whether* a
+/// Options PaneLine adds to every ssh invocation. They must not change *whether* a
 /// host is reachable compared to the user's terminal (no auth/host-key changes).
 pub fn base_options() -> Vec<String> {
     [
@@ -59,6 +59,9 @@ pub fn target_args(target: &ConnTarget) -> AppResult<Vec<String>> {
     let bad_host =
         |h: &str| h.is_empty() || h.starts_with('-') || bad(h) || h.contains(char::is_whitespace);
     match target {
+        ConnTarget::Local { .. } => Err(AppError::Invalid(
+            "the local host is not reached over ssh".into(),
+        )),
         ConnTarget::Alias { alias } => {
             if bad_host(alias) {
                 return Err(AppError::Invalid(format!("bad host alias: {alias:?}")));
@@ -119,19 +122,89 @@ pub fn target_args(target: &ConnTarget) -> AppResult<Vec<String>> {
     }
 }
 
-/// `ssh <base_options> [extra] <target_args> -- <remote_command>` as a tokio Command.
+/// A GUI app on Windows gets a console window for every console program it starts; ssh must
+/// run without one (CREATE_NO_WINDOW). Nothing to do elsewhere.
+pub fn no_console(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Check a target before using it: every ssh argument is safe; the local host always is.
+pub fn validate(target: &ConnTarget) -> AppResult<()> {
+    match target {
+        ConnTarget::Local { .. } => Ok(()),
+        t => target_args(t).map(|_| ()),
+    }
+}
+
+/// The only sockets unit tests may talk to: inside a `pl-e2e-*` directory under the temp dir.
+#[cfg(test)]
+fn is_test_socket(socket: Option<&str>) -> bool {
+    socket.is_some_and(|s| {
+        let p = Path::new(s);
+        p.starts_with(std::env::temp_dir())
+            && p.components()
+                .any(|c| c.as_os_str().to_string_lossy().starts_with("pl-e2e-"))
+    })
+}
+
+/// `sh -c <remote_command>` on this machine, for `ConnTarget::Local`.
+///
+/// Which tmux server the command reaches is decided by `$TMUX` alone: tmux uses the socket
+/// named there when it gets no `-S`/`-L`, and our commands never pass those. It is removed for
+/// the default server and set to `tmux_socket` for an isolated one. (`TMUX_TMPDIR` is not used
+/// for this: tmux falls back to the default socket, silently, when that directory is missing.)
+fn local_command(
+    tmux_socket: Option<&str>,
+    remote_command: &str,
+) -> AppResult<tokio::process::Command> {
+    // Unit tests run on machines whose default tmux server holds real work.
+    #[cfg(test)]
+    if !is_test_socket(tmux_socket) {
+        return Err(AppError::Invalid(
+            "tests may only use a tmux socket inside their own temp directory".into(),
+        ));
+    }
+    let mut cmd = tokio::process::Command::new("sh");
+    cmd.arg("-c").arg(remote_command);
+    cmd.env_remove("TMUX").env_remove("TMUX_PANE");
+    if let Some(socket) = tmux_socket {
+        if !socket.starts_with('/') || socket.contains(',') || socket.chars().any(char::is_control)
+        {
+            return Err(AppError::Invalid(format!("bad tmux socket: {socket:?}")));
+        }
+        cmd.env("TMUX", socket);
+    }
+    // A Mac app started from the Dock gets a bare PATH; Homebrew's tmux lives outside it.
+    let path = std::env::var("PATH").unwrap_or_default();
+    cmd.env(
+        "PATH",
+        format!("{path}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"),
+    );
+    cmd.kill_on_drop(true);
+    Ok(cmd)
+}
+
+/// `ssh <base_options> [extra] <target_args> -- <remote_command>` as a tokio Command
+/// (for the local host: `sh -c <remote_command>`, `extra` unused).
 /// stdin/stdout/stderr are NOT configured here; the caller decides.
 pub fn build_command(
     target: &ConnTarget,
     extra: &[&str],
     remote_command: &str,
 ) -> AppResult<tokio::process::Command> {
+    if let ConnTarget::Local { tmux_socket } = target {
+        return local_command(tmux_socket.as_deref(), remote_command);
+    }
     let mut cmd = tokio::process::Command::new(ssh_program());
     cmd.args(base_options());
     cmd.args(extra);
     cmd.args(target_args(target)?);
     cmd.arg("--").arg(remote_command);
     cmd.kill_on_drop(true);
+    no_console(&mut cmd);
     Ok(cmd)
 }
 
@@ -154,9 +227,17 @@ pub fn list_config_hosts(config_path: &Path) -> AppResult<Vec<HostEntry>> {
 
 /// Effective settings via `ssh -G <target_args>` (OpenSSH does all config resolution).
 pub async fn resolve(target: &ConnTarget) -> AppResult<HostDetails> {
+    if matches!(target, ConnTarget::Local { .. }) {
+        return Ok(HostDetails {
+            hostname: "localhost".into(),
+            user: std::env::var("USER").unwrap_or_default(),
+            ..Default::default()
+        });
+    }
     let mut cmd = tokio::process::Command::new(ssh_program());
     cmd.arg("-G").args(target_args(target)?);
     cmd.stdin(std::process::Stdio::null()).kill_on_drop(true);
+    no_console(&mut cmd);
     let out = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
         .await
         .map_err(|_| AppError::Ssh("ssh -G timed out".into()))??;
@@ -231,6 +312,19 @@ mod tests {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn local_commands_never_reach_the_default_server_in_tests() {
+        let ok = std::env::temp_dir().join("pl-e2e-x").join("sock");
+        assert!(local_command(Some(ok.to_str().unwrap()), "true").is_ok());
+        assert!(local_command(None, "true").is_err());
+        assert!(local_command(Some("/tmp/tmux-1000/default"), "true").is_err());
+        assert!(local_command(Some("/somewhere/pl-e2e-x/sock"), "true").is_err());
+        let comma = std::env::temp_dir().join("pl-e2e-x").join("a,b");
+        assert!(local_command(Some(comma.to_str().unwrap()), "true").is_err());
+        assert!(target_args(&ConnTarget::Local { tmux_socket: None }).is_err());
+        assert!(validate(&ConnTarget::Local { tmux_socket: None }).is_ok());
     }
 
     #[test]

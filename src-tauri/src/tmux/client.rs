@@ -367,7 +367,7 @@ async fn debounce_task(sess: Arc<Session>, mut rx: mpsc::UnboundedReceiver<()>) 
     }
 }
 
-async fn stopped(rx: &mut watch::Receiver<bool>) {
+pub(crate) async fn stopped(rx: &mut watch::Receiver<bool>) {
     loop {
         if *rx.borrow_and_update() {
             return;
@@ -409,7 +409,11 @@ async fn run_session(
     if *stop_rx.borrow_and_update() {
         return fail("stopped".into());
     }
-    let remote = protocol::attach_command(&conn.session);
+    let remote = if conn.attach_only {
+        protocol::attach_existing_command(&conn.session)
+    } else {
+        protocol::attach_command(&conn.session)
+    };
     // -T: never a pty, even with `RequestTTY force` in the user's config (a pty would echo our
     // commands back and turn LF into CRLF, breaking the control-mode stream).
     let mut cmd = match crate::ssh::build_command(target, &["-T"], &remote) {
@@ -580,6 +584,8 @@ async fn run_session(
 pub(crate) struct Conn {
     pub(crate) id: String,
     pub(crate) session: String,
+    /// Attach to an existing session only; never create it.
+    attach_only: bool,
     sink: Arc<dyn EventSink>,
     live: Mutex<Option<Arc<Session>>>,
     size: Mutex<Option<(u16, u16)>>,
@@ -588,10 +594,16 @@ pub(crate) struct Conn {
 }
 
 impl Conn {
-    pub(crate) fn new(id: String, session: String, sink: Arc<dyn EventSink>) -> Self {
+    pub(crate) fn new(
+        id: String,
+        session: String,
+        attach_only: bool,
+        sink: Arc<dyn EventSink>,
+    ) -> Self {
         Self {
             id,
             session,
+            attach_only,
             sink,
             live: Mutex::new(None),
             size: Mutex::new(None),

@@ -13,9 +13,13 @@ export type ConnTarget =
       identityFile: string | null;
       proxyJump: string | null;
       options: [string, string][];
-    };
+    }
+  /** This machine's own tmux (no ssh). */
+  | { kind: "local" };
 
-export type HostSource = "sshConfig" | "saved";
+export type HostSource = "sshConfig" | "saved" | "local";
+/** `HostEntry.id` of the built-in local host. */
+export const LOCAL_HOST_ID = "local";
 export interface HostEntry {
   id: string;
   name: string;
@@ -43,7 +47,7 @@ export interface TestResult {
   error: string | null;
 }
 
-/** One tmux session on a host. `created`/`activity` are Unix seconds; `attached` counts clients (incl. Paneline). */
+/** One tmux session on a host. `created`/`activity` are Unix seconds; `attached` counts clients (incl. PaneLine). */
 export interface SessionInfo {
   name: string;
   windows: number;
@@ -113,7 +117,204 @@ export interface RestoreEvent {
   alternate: boolean;
 }
 
+// ---------- roster: every agent on a host, seen over the host link ----------
+
+/**
+ * One agent = one tmux session group (sessions made with `new-session -t <group>` share their
+ * windows), or a single session without a group. Times are Unix seconds on the host's clock.
+ */
+export interface AgentInfo {
+  /** Session group name, or the session name when it has no group. Unique per host. */
+  key: string;
+  /** Member session names, most recently active first; `sessions[0]` is the one to attach to. */
+  sessions: string[];
+  /** The `@paneline_id` user option (the friend id, set when it was added), if any. */
+  aid: string | null;
+  /** Clients attached across member sessions (PaneLine's own chat connection counts). */
+  attached: number;
+  created: number;
+  /** Last output in any of its windows. */
+  activity: number;
+  /** Output kept coming over the last polls: the agent is busy. */
+  working: boolean;
+  /**
+   * `activity` at the moment it last went from working to quiet (a turn ended: it finished or
+   * is asking something). On a link's first poll: `activity`, if it is quiet. Unread = this is
+   * later than the friend's `lastSeen`.
+   */
+  turnEnd: number | null;
+  /** A window rang the bell and hasn't been looked at since. */
+  bell: boolean;
+  /** Active pane of the active window, and what runs there. */
+  paneId: string;
+  /** e.g. "claude", "codex", "bash". */
+  command: string;
+  cwd: string;
+  /** The pane title the program set (Claude Code / Codex put the current topic there). */
+  title: string;
+  windows: number;
+}
+export type LinkStatus = "connecting" | "connected" | "error";
+export interface HostRef {
+  id: string;
+  target: ConnTarget;
+}
+/** Everything known about one host's agents; sent whenever anything in it changes. */
+export interface RosterEvent {
+  hostId: string;
+  status: LinkStatus;
+  /** Why the host isn't reachable (`error`); the link keeps retrying. */
+  message: string | null;
+  /** Empty unless `status` is "connected". */
+  agents: AgentInfo[];
+}
+
+// ---------- address book: friends and groups ----------
+
+export interface Friend {
+  id: string;
+  /** `HostEntry.id` of the host it lives on. */
+  hostId: string;
+  /** `AgentInfo.key` on that host. */
+  key: string;
+  /** Display name, unique among friends (case-insensitive). */
+  name: string;
+  /** Emoji shown as the avatar; null = initials on a colour derived from the name. */
+  avatar: string | null;
+  pinned: boolean;
+  muted: boolean;
+  /** Unix seconds when its chat was last on screen. */
+  lastSeen: number;
+  /** Unix seconds of the last message you sent it (orders the chat list). */
+  lastUsed: number;
+  addedAt: number;
+}
+export interface Group {
+  id: string;
+  name: string;
+  /** Friend ids. A friend may be in any number of groups. */
+  members: string[];
+}
+export interface Book {
+  friends: Friend[];
+  groups: Group[];
+}
+export interface NewFriend {
+  hostId: string;
+  key: string;
+  /** Wanted display name; the backend makes it unique (`name@hostName`, then a number). */
+  name: string;
+  hostName: string;
+}
+/** Fields to change on a friend; absent = keep. `avatar: ""` clears it. */
+export interface FriendPatch {
+  name?: string;
+  avatar?: string;
+  pinned?: boolean;
+  muted?: boolean;
+  key?: string;
+  lastUsed?: number;
+}
+
+// ---------- forwarding ----------
+
+/** A message an agent prepared with `paneline send`, waiting for you to review and send. */
+export interface CardEvent {
+  hostId: string;
+  /** Unique per host. */
+  id: string;
+  /** `AgentInfo.key` of the agent that prepared it. */
+  from: string;
+  /** The recipient as the agent wrote it: a friend's name, to be matched here. */
+  to: string;
+  /** Absolute path of the file the text came from, if it came from one. */
+  source: string | null;
+  body: string;
+}
+/**
+ * What happened to a forwarded message. Only "delivered" sent anything; the others refused:
+ * - waitingApproval: the recipient is at a prompt where Enter would choose something
+ *   (permission or plan menu, yes/no question); `excerpt` is that prompt's text.
+ * - shell: its pane runs a shell (`command`), which would execute the text.
+ * - copyMode: its pane is in tmux copy mode, where keys don't reach the program.
+ */
+export type Delivery =
+  | { status: "delivered" }
+  | { status: "waitingApproval"; excerpt: string }
+  | { status: "shell"; command: string }
+  | { status: "copyMode" };
+/** For the sent log: friend names, and the file the text came from. `from` null = you. */
+export interface SentNote {
+  from: string | null;
+  to: string;
+  source: string | null;
+}
+
 export const api = {
+  // ---- forwarding ----
+  /**
+   * Paste `text` into the active pane of `session` on a linked host and press Enter, unless
+   * the pane can't take a message right now (see `Delivery`). Rejects when the host has no
+   * link or the session is gone.
+   */
+  deliver: (hostId: string, session: string, text: string, note: SentNote) =>
+    invoke<Delivery>("deliver", { hostId, session, text, note }),
+  /** Names agents on a linked host may pass to `paneline send` (`paneline who` prints them). */
+  publishFriends: (hostId: string, names: string[]) =>
+    invoke<void>("publish_friends", { hostId, names }),
+  /**
+   * The text of a file on a host (UTF-8, up to 400 KB). `path` is absolute, `~/…`, or
+   * relative to `cwd` (an agent's working directory). One ssh round trip.
+   */
+  readRemoteText: (target: ConnTarget, cwd: string, path: string) =>
+    invoke<string>("read_remote_text", { target, cwd, path }),
+  /** Install or update the `paneline` command in `~/.local/bin` on a host. */
+  installCli: (target: ConnTarget) => invoke<void>("install_cli", { target }),
+  /** Whether agents on the host can run `paneline`. */
+  cliInstalled: (target: ConnTarget) =>
+    invoke<boolean>("cli_installed", { target }),
+  // ---- roster ----
+  /** The hosts to keep a link to (replaces the previous set). Each emits `pl://roster`. */
+  watchHosts: (hosts: HostRef[]) => invoke<void>("watch_hosts", { hosts }),
+  /** Poll a host now (after creating / ending an agent). */
+  refreshRoster: (hostId: string) => invoke<void>("refresh_roster", { hostId }),
+  /**
+   * New tmux session `name` on a linked host, started in `cwd` (null = home), then `command`
+   * typed into its shell (null = just the shell). Fails if the name is taken there.
+   */
+  createAgent: (
+    hostId: string,
+    name: string,
+    cwd: string | null,
+    command: string | null,
+  ) => invoke<void>("create_agent", { hostId, name, cwd, command }),
+  /** End these tmux sessions (all members of an agent). Their programs are terminated. */
+  killAgent: (hostId: string, sessions: string[]) =>
+    invoke<void>("kill_agent", { hostId, sessions }),
+  /** Write `@paneline_id` on an agent's sessions so it is recognised after a rename. */
+  tagAgent: (hostId: string, sessions: string[], aid: string) =>
+    invoke<void>("tag_agent", { hostId, sessions, aid }),
+  // ---- address book ----
+  getBook: () => invoke<Book>("get_book"),
+  /** Add agents as friends (already-added ones are skipped). */
+  addFriends: (items: NewFriend[]) => invoke<Book>("add_friends", { items }),
+  /** Fails if `patch.name` is empty or taken. */
+  updateFriend: (id: string, patch: FriendPatch) =>
+    invoke<Book>("update_friend", { id, patch }),
+  /** Remove from the list (and from every group). The tmux session is not touched. */
+  removeFriend: (id: string) => invoke<Book>("remove_friend", { id }),
+  /** Create (`id` null) or replace a group. Fails if the name is empty or taken. */
+  saveGroup: (id: string | null, name: string, members: string[]) =>
+    invoke<Book>("save_group", { id, name, members }),
+  deleteGroup: (id: string) => invoke<Book>("delete_group", { id }),
+  /** Friend id -> Unix seconds its chat was last on screen (only moves forward). */
+  markSeen: (seen: Record<string, number>) =>
+    invoke<void>("mark_seen", { seen }),
+  /** Unsent composer text per friend id. */
+  getDrafts: () => invoke<Record<string, string>>("get_drafts"),
+  setDraft: (friendId: string, text: string) =>
+    invoke<void>("set_draft", { friendId, text }),
+
   listHosts: () => invoke<HostEntry[]>("list_hosts"),
   resolveHost: (target: ConnTarget) =>
     invoke<HostDetails>("resolve_host", { target }),
@@ -152,8 +353,16 @@ export const api = {
     invoke<void>("set_tray_status", { connected, total }),
   setTerminalFont: (font: string | null, size: number | null) =>
     invoke<Settings>("set_terminal_font", { font, size }),
-  connect: (target: ConnTarget, session?: string) =>
-    invoke<string>("connect", { target, session: session ?? null }),
+  /**
+   * `attachOnly`: fail when the session doesn't exist instead of creating it (chats with
+   * friends: a vanished agent must not come back as an empty shell).
+   */
+  connect: (target: ConnTarget, session?: string, attachOnly?: boolean) =>
+    invoke<string>("connect", {
+      target,
+      session: session ?? null,
+      attachOnly: attachOnly ?? false,
+    }),
   disconnect: (connId: string) => invoke<void>("disconnect", { connId }),
   sendInput: (
     connId: string,
@@ -181,6 +390,10 @@ export const events = {
     listen<LayoutEvent>("pl://layout", (e) => cb(e.payload)),
   onRestore: (cb: (e: RestoreEvent) => void): Promise<UnlistenFn> =>
     listen<RestoreEvent>("pl://restore", (e) => cb(e.payload)),
+  onRoster: (cb: (e: RosterEvent) => void): Promise<UnlistenFn> =>
+    listen<RosterEvent>("pl://roster", (e) => cb(e.payload)),
+  onCard: (cb: (e: CardEvent) => void): Promise<UnlistenFn> =>
+    listen<CardEvent>("pl://card", (e) => cb(e.payload)),
 };
 
 /** base64 -> bytes (for xterm.write). */

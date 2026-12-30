@@ -19,7 +19,7 @@ export const PRESETS: readonly TerminalPreset[] = [
   // ---------- Light ----------
   {
     id: "paneline-light",
-    name: "Paneline Light",
+    name: "PaneLine Light",
     isDark: false,
     theme: {
       background: "#ffffff",

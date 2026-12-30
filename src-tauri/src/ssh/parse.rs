@@ -2,7 +2,7 @@
 use crate::error::{AppError, AppResult};
 use crate::types::ConnTarget;
 
-/// `-o` keys Paneline passes through (canonical spelling).
+/// `-o` keys PaneLine passes through (canonical spelling).
 const ALLOWED_OPTIONS: &[&str] = &[
     "Port",
     "User",
@@ -70,7 +70,7 @@ pub fn parse_with_aliases(cmdline: &str, aliases: &[String]) -> AppResult<ConnTa
         if end_of_flags || !w.starts_with('-') || w == "-" {
             if dest.is_some() {
                 return Err(AppError::Invalid(format!(
-                    "remote commands are not supported (got {w:?} after the host); Paneline runs tmux itself"
+                    "remote commands are not supported (got {w:?} after the host); PaneLine runs tmux itself"
                 )));
             }
             dest = Some(w);

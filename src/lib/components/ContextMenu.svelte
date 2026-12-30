@@ -1,8 +1,15 @@
 <script lang="ts" module>
   export interface MenuItem {
     label: string;
-    onselect: () => void;
+    /** Not called for a `heading` or `separator`. */
+    onselect?: () => void;
     destructive?: boolean;
+    /** Shown with a check mark column: true = checked, false = unchecked. */
+    checked?: boolean;
+    /** A small caption above a block of items (not selectable). */
+    heading?: boolean;
+    /** A thin rule (the label is ignored). */
+    separator?: boolean;
   }
 </script>
 
@@ -23,6 +30,8 @@
     onclose: (restoreFocus: boolean) => void;
   } = $props();
 
+  /** A menu with checkable items keeps a column for the mark on every item, so labels line up. */
+  const checks = $derived(items.some((i) => i.checked !== undefined));
   let el = $state<HTMLDivElement | null>(null);
   let pos = $state({ left: 0, top: 0 });
 
@@ -76,7 +85,7 @@
 
   function select(item: MenuItem) {
     onclose(true);
-    item.onselect();
+    item.onselect?.();
   }
 </script>
 
@@ -90,15 +99,27 @@
   {onkeydown}
   oncontextmenu={(e) => e.preventDefault()}
 >
-  {#each items as item (item.label)}
-    <button
-      type="button"
-      role="menuitem"
-      class:destructive={item.destructive}
-      onclick={() => select(item)}
-    >
-      {item.label}
-    </button>
+  {#each items as item, i (i)}
+    {#if item.separator}
+      <div class="sep" role="separator"></div>
+    {:else if item.heading}
+      <div class="heading">{item.label}</div>
+    {:else}
+      <button
+        type="button"
+        role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+        aria-checked={item.checked}
+        class:destructive={item.destructive}
+        onclick={() => select(item)}
+      >
+        {#if checks}
+          <span class="check" aria-hidden="true">
+            {item.checked ? "✓" : ""}
+          </span>
+        {/if}
+        <span class="text">{item.label}</span>
+      </button>
+    {/if}
   {/each}
 </div>
 
@@ -116,9 +137,15 @@
       0 1px 3px rgba(20, 24, 32, 0.08);
     display: flex;
     flex-direction: column;
+    max-height: calc(100vh - 8px);
+    overflow-y: auto;
     outline: none;
   }
   button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
     height: 26px;
     padding: 0 10px;
     border: none;
@@ -128,6 +155,30 @@
     font-size: 13px;
     text-align: left;
     cursor: default;
+  }
+  .text {
+    min-width: 0;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .check {
+    flex: none;
+    width: 12px;
+    font-size: 11px;
+  }
+  .sep {
+    flex: none;
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--border);
+  }
+  .heading {
+    flex: none;
+    padding: 4px 10px 2px;
+    color: var(--text-3);
+    font-size: 11px;
   }
   button:hover,
   button:focus-visible {

@@ -1,8 +1,19 @@
 <script lang="ts">
+  import { isMac, isMod, shortcut, shortcutKey } from "$lib/platform";
   import { onMount } from "svelte";
-  import { app } from "$lib/stores/app.svelte";
-  import Sidebar from "$lib/components/Sidebar.svelte";
-  import HostDetails from "$lib/components/HostDetails.svelte";
+  import { activeWindow, app } from "$lib/stores/app.svelte";
+  import { outbox } from "$lib/stores/outbox.svelte";
+  import ForwardDialog from "$lib/components/ForwardDialog.svelte";
+  import OutboxPanel from "$lib/components/OutboxPanel.svelte";
+  import ChatList from "$lib/components/ChatList.svelte";
+  import ChatHeader from "$lib/components/ChatHeader.svelte";
+  import HostsPage from "$lib/components/HostsPage.svelte";
+  import OfflineView from "$lib/components/OfflineView.svelte";
+  import FriendMenu from "$lib/components/FriendMenu.svelte";
+  import FriendDialogs from "$lib/components/FriendDialogs.svelte";
+  import AddFriendsDialog from "$lib/components/AddFriendsDialog.svelte";
+  import NewAgentDialog from "$lib/components/NewAgentDialog.svelte";
+  import GroupDialog from "$lib/components/GroupDialog.svelte";
   import NewConnectionDialog from "$lib/components/NewConnectionDialog.svelte";
   import WindowTabs from "$lib/components/WindowTabs.svelte";
   import TerminalView from "$lib/components/TerminalView.svelte";
@@ -10,19 +21,24 @@
   import ConnectionError from "$lib/components/ConnectionError.svelte";
   import ErrorView from "$lib/components/ErrorView.svelte";
 
-  let dialogOpen = $state(false);
-
+  const friend = $derived(app.shownFriend);
   const shown = $derived(app.shown);
-  const host = $derived(app.selectedHost);
+  // The window / pane strip is only worth its row when there is something to switch between.
+  const showTabs = $derived(
+    !!shown &&
+      (shown.windows.length > 1 ||
+        (activeWindow(shown)?.panes.length ?? 0) > 1),
+  );
 
   onMount(() => {
     void app.init();
+    void outbox.init();
   });
 
   function onkeydown(e: KeyboardEvent) {
     // Shortcuts only with a modifier, never while composing text (IME) or while a modal is up.
     if (e.isComposing || e.keyCode === 229) return;
-    if (dialogOpen || document.querySelector("dialog[open]")) return;
+    if (app.dialog || document.querySelector("dialog[open]")) return;
     // Ctrl+` toggles raw mode (also while the terminal has focus).
     if (
       e.ctrlKey &&
@@ -37,27 +53,31 @@
       if (!e.repeat) app.toggleRaw();
       return;
     }
-    // ⌘+ / ⌘= / ⌘− / ⌘0: terminal font size (⌘+ is ⌘⇧= on most layouts, so before the
+    // Everything else needs the app's modifier: ⌘ on a Mac, Ctrl+Shift elsewhere (see
+    // platform.ts). Keys are read from the physical key, so Shift doesn't change them.
+    if (!isMod(e)) return;
+    const k = shortcutKey(e);
+    // Mod + / − / 0: terminal font size (⌘+ is ⌘⇧= on most Mac layouts, so before the
     // no-Shift rule below).
-    if (
-      e.metaKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      ["+", "=", "-", "_", "0"].includes(e.key)
-    ) {
+    if (k === "+" || k === "-" || k === "0") {
       e.preventDefault();
       e.stopPropagation();
-      app.bumpFontSize(
-        e.key === "0" ? 0 : e.key === "-" || e.key === "_" ? -1 : 1,
-      );
+      app.bumpFontSize(k === "0" ? 0 : k === "-" ? -1 : 1);
       return;
     }
-    if (!e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
-    const k = e.key.toLowerCase();
+    if (isMac && e.shiftKey) return;
     if (k === "n") {
+      // New friend (a new agent session).
       e.preventDefault();
       e.stopPropagation();
-      dialogOpen = true;
+      app.dialog = { kind: "newAgent" };
+      return;
+    }
+    if (k === "k") {
+      // Search friends, hosts, groups.
+      e.preventDefault();
+      e.stopPropagation();
+      app.focusSearch();
       return;
     }
     if (!shown) return;
@@ -65,16 +85,16 @@
       e.preventDefault();
       e.stopPropagation();
       if (!e.repeat) app.newWindow();
-    } else if (k === "k") {
+    } else if (k === "j") {
       e.preventDefault();
       e.stopPropagation();
       // The input line is hidden in raw mode: bring it back (it takes focus when it appears).
       if (app.raw) app.toggleRaw();
       else app.focusComposer();
-    } else if (/^[1-9]$/.test(e.key)) {
+    } else if (/^[1-9]$/.test(k)) {
       e.preventDefault();
       e.stopPropagation();
-      app.selectWindowAt(Number(e.key) - 1);
+      app.selectWindowAt(Number(k) - 1);
     }
   }
 </script>
@@ -82,7 +102,7 @@
 <svelte:window onkeydowncapture={onkeydown} />
 
 <div class="app">
-  <Sidebar onnew={() => (dialogOpen = true)} />
+  <ChatList />
 
   {#snippet notice()}
     {#if app.notice}
@@ -90,91 +110,135 @@
         <span class="icon" aria-hidden="true">!</span>
         <span class="msg"><ErrorView inline text={app.notice} /></span>
         <button type="button" class="link" onclick={() => (app.notice = null)}>
-          Dismiss
+          关闭
         </button>
       </div>
     {/if}
   {/snippet}
 
   <main>
-    {#if shown}
-      <WindowTabs conn={shown} />
-      {@render notice()}
-      {#if shown.status === "error"}
-        <ConnectionError conn={shown} />
-      {:else}
-        {#if shown.status === "reconnecting"}
-          <div class="banner warn" role="status">
-            <span class="spin" aria-hidden="true"></span>
-            <div class="text">
-              <span class="title">Reconnecting to {shown.label}…</span>
-              {#if shown.message}<span class="msg">
-                  <ErrorView inline text={shown.message} />
-                </span>{/if}
+    {#if friend}
+      <ChatHeader {friend} />
+      {#if shown}
+        {#if showTabs}<WindowTabs conn={shown} />{/if}
+        {@render notice()}
+        {#if shown.status === "error"}
+          <ConnectionError conn={shown} />
+        {:else}
+          {#if shown.status === "reconnecting"}
+            <div class="banner warn" role="status">
+              <span class="spin" aria-hidden="true"></span>
+              <div class="text">
+                <span class="title">正在重新连接 {friend.name}…</span>
+                {#if shown.message}<span class="msg">
+                    <ErrorView inline text={shown.message} />
+                  </span>{/if}
+              </div>
+              <button
+                type="button"
+                class="link"
+                onclick={() => app.close(shown.uid)}
+              >
+                断开
+              </button>
             </div>
-            <button
-              type="button"
-              class="link"
-              onclick={() => app.close(shown.uid)}
-            >
-              Disconnect
-            </button>
-          </div>
-        {:else if shown.status === "disconnected"}
-          <div class="banner" role="status">
-            <span class="icon" aria-hidden="true">–</span>
-            <div class="text">
-              <span class="title">Disconnected from {shown.label}</span>
-              {#if shown.message}<span class="msg">
-                  <ErrorView inline text={shown.message} />
-                </span>{/if}
+          {:else if shown.status === "disconnected"}
+            <div class="banner" role="status">
+              <span class="icon" aria-hidden="true">–</span>
+              <div class="text">
+                <span class="title">与 {friend.name} 的连接已断开</span>
+                {#if shown.message}<span class="msg">
+                    <ErrorView inline text={shown.message} />
+                  </span>{/if}
+              </div>
+              <button
+                type="button"
+                class="link"
+                onclick={() => app.reconnect(shown.uid)}
+              >
+                重新连接
+              </button>
+              <button
+                type="button"
+                class="link"
+                onclick={() => app.close(shown.uid)}
+              >
+                关闭
+              </button>
             </div>
-            <button
-              type="button"
-              class="link"
-              onclick={() => app.reconnect(shown.uid)}
-            >
-              Reconnect
-            </button>
-            <button
-              type="button"
-              class="link"
-              onclick={() => app.close(shown.uid)}
-            >
-              Close
-            </button>
-          </div>
+          {/if}
+          <TerminalView conn={shown} />
+          <Composer conn={shown} />
         {/if}
-        <TerminalView conn={shown} />
-        <Composer conn={shown} />
+      {:else}
+        {@render notice()}
+        <OfflineView {friend} />
       {/if}
-    {:else if host}
+    {:else if app.view.kind === "hosts"}
       {@render notice()}
-      <HostDetails {host} />
+      <HostsPage />
     {:else}
       {@render notice()}
       <div class="empty">
         <div class="empty-mark" aria-hidden="true">&gt;_</div>
-        <h1>
-          {app.hosts.length ? "Pick a host to connect" : "Add your first host"}
-        </h1>
-        <p>
-          {app.hosts.length
-            ? "Choose a host from the sidebar, or add one with “New connection”."
-            : "Hosts from ~/.ssh/config appear in the sidebar. You can also add one by hand or paste an ssh command."}
-        </p>
-        <button type="button" class="btn" onclick={() => (dialogOpen = true)}>
-          New connection… <kbd>⌘N</kbd>
-        </button>
+        {#if app.bookLoaded && app.book.friends.length === 0}
+          <h1>添加第一个好友</h1>
+          <p>
+            好友就是各台主机上 tmux 会话里的
+            agent。把已有的会话加进来，或新建一个，然后像聊天一样和它们说话。
+          </p>
+          <div class="empty-actions">
+            <button
+              type="button"
+              class="btn primary"
+              onclick={() => (app.dialog = { kind: "addFriends" })}
+            >
+              添加已有会话…
+            </button>
+            <button
+              type="button"
+              class="btn"
+              onclick={() => (app.dialog = { kind: "newAgent" })}
+            >
+              新建好友… <kbd>{shortcut("N")}</kbd>
+            </button>
+          </div>
+        {:else}
+          <h1>选择一个好友开始聊天</h1>
+          <p>
+            左边是你的好友。<kbd class="inline">{shortcut("K")}</kbd> 搜索，<kbd
+              class="inline"
+            >
+              {shortcut("N")}
+            </kbd> 新建。
+          </p>
+        {/if}
       </div>
     {/if}
   </main>
+
+  <OutboxPanel />
 </div>
 
-<NewConnectionDialog bind:open={dialogOpen} />
+<FriendMenu />
+<ForwardDialog />
+<FriendDialogs />
+<AddFriendsDialog />
+<NewAgentDialog />
+<GroupDialog />
+<NewConnectionDialog
+  bind:open={
+    () => app.dialog?.kind === "newConnection",
+    (v) => {
+      if (v) app.dialog = { kind: "newConnection" };
+      else if (app.dialog?.kind === "newConnection") app.dialog = null;
+    }
+  }
+/>
 
 <style>
   .app {
+    position: relative;
     display: flex;
     height: 100vh;
     min-height: 0;
@@ -331,10 +395,17 @@
     color: var(--text-3);
     line-height: 1.5;
   }
+  .empty-actions {
+    display: flex;
+    gap: 8px;
+  }
   kbd {
     margin-left: 8px;
     font-family: var(--font);
     font-size: 12px;
     color: var(--text-3);
+  }
+  kbd.inline {
+    margin: 0 2px;
   }
 </style>

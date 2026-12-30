@@ -8,6 +8,7 @@
     title,
     message,
     confirmLabel = "OK",
+    cancelLabel = "Cancel",
     destructive = false,
     onconfirm,
     onclose,
@@ -16,6 +17,7 @@
     title: string;
     message: string;
     confirmLabel?: string;
+    cancelLabel?: string;
     destructive?: boolean;
     onconfirm: () => void;
     onclose?: () => void;
@@ -59,7 +61,7 @@
         bind:this={cancelBtn}
         onclick={() => (open = false)}
       >
-        Cancel
+        {cancelLabel}
       </button>
       <button
         type="button"

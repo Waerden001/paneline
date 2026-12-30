@@ -1,12 +1,22 @@
-// Application state: hosts, open connections (several at once, one shown), per-pane mode
-// (composer vs raw) and the glue between backend events, the terminal registry and the UI.
+// Application state. The view model is the address book: friends (agents in tmux sessions),
+// the groups they are sorted into, and what the host links report about them (rosters). A chat
+// with a friend is one backend connection (`Conn`) attached to its session; several stay open
+// at once, one is shown. Also here: per-pane mode (composer vs raw) and the glue between
+// backend events, the terminal registry and the UI.
 import { untrack } from "svelte";
 import type {
+  AgentInfo,
+  Book,
   ConnStatus,
   ConnTarget,
+  Friend,
+  FriendPatch,
+  Group,
   HostEntry,
   LayoutEvent,
+  NewFriend,
   PaneInfo,
+  RosterEvent,
   Settings,
   StateEvent,
   TmuxAction,
@@ -16,6 +26,7 @@ import { api, events, initBackend, mockScenario } from "$lib/backend";
 import { terminals } from "$lib/terminals";
 import { DEFAULT_THEME_ID, presetById, type TerminalPreset } from "$lib/themes";
 import { AlertScanner, type Alert } from "$lib/alerts";
+import { agentSubtitle } from "$lib/friends";
 import {
   DEFAULT_FONT_ID,
   FONT_SIZE_DEFAULT,
@@ -26,13 +37,17 @@ import {
   type TerminalFont,
 } from "$lib/fonts";
 
+/** A chat: the connection to one friend's tmux session. */
 export interface Conn {
   /** Local id, stable for the lifetime of the entry (survives user-triggered reconnects). */
   uid: number;
-  /** HostEntry.id this connection was opened from. */
+  /** HostEntry.id of the host the friend lives on. */
   hostId: string;
+  /** Friend.id this chat belongs to. */
+  friendId: string;
   /** Backend connection id; null while `connect` is in flight. */
   id: string | null;
+  /** The friend's name when the chat was opened (for messages about the connection). */
   label: string;
   target: ConnTarget;
   session: string;
@@ -46,18 +61,51 @@ export interface Conn {
   /** Draft saved when history browsing started. */
   histDraft: string;
   draft: string;
+  /** When it was last on screen (ms); the least recently shown chats are closed first. */
+  lastShown: number;
 }
 
 export type View =
   | { kind: "none" }
-  | { kind: "host"; hostId: string }
-  | { kind: "conn"; uid: number };
+  | { kind: "friend"; id: string }
+  /** Host management: the host list, and one host's details. */
+  | { kind: "hosts"; hostId: string | null };
+
+/**
+ * What a friend is doing, as far as the host link can tell:
+ * offline = its host isn't reachable or its session is gone; working = output keeps coming;
+ * unread = it went quiet (finished, or is asking something) or rang the bell since you last
+ * looked; idle = nothing new.
+ */
+export type FriendStatus = "offline" | "working" | "unread" | "idle";
+
+export type ListFilter =
+  | { kind: "all" }
+  | { kind: "group"; id: string }
+  | { kind: "host"; hostId: string };
+
+/** The modal that is open, if any (one at a time). */
+export type Dialog =
+  | null
+  | { kind: "addFriends"; hostId?: string }
+  | { kind: "newAgent" }
+  | { kind: "group"; id: string | null }
+  | { kind: "rename"; friendId: string }
+  | { kind: "avatar"; friendId: string }
+  | { kind: "remove"; friendId: string }
+  | { kind: "kill"; friendId: string }
+  | { kind: "newConnection" };
 
 export const SESSION_RE = /^[A-Za-z0-9_.-]+$/;
-/** Session name used when the user doesn't pick one (same default as the backend). */
-export const DEFAULT_SESSION = "paneline";
+/** The link's own idle session on every host; never listed as an agent. */
+export const LINK_SESSION = "_paneline";
 const HISTORY_MAX = 200;
 const RESIZE_DEBOUNCE_MS = 100;
+/** Chats with friends that aren't pinned kept connected at once. */
+export const MAX_CHATS = 8;
+const SEEN_FLUSH_MS = 2000;
+const DRAFT_SAVE_MS = 500;
+const PUBLISH_DEBOUNCE_MS = 600;
 
 export function errText(e: unknown): string {
   if (typeof e === "string") return e;
@@ -84,6 +132,8 @@ export function activePane(c: Conn): PaneInfo | undefined {
   return w?.panes.find((p) => p.active) ?? w?.panes[0];
 }
 
+const nowSec = () => Math.floor(Date.now() / 1000);
+
 type SendItem =
   | { kind: "raw"; paneId: string; data: string }
   | {
@@ -105,8 +155,31 @@ class AppStore {
     terminalFont: null,
     terminalFontSize: null,
   });
-  /** Sidebar "Hidden" group expanded (remembered for the session only). */
+  /** Hosts page: "Hidden" group expanded (remembered for the session only). */
   hiddenOpen = $state(false);
+
+  /** Friends and groups, as last returned by the backend. */
+  book = $state<Book>({ friends: [], groups: [] });
+  bookLoaded = $state(false);
+  /** Host id -> the last roster its link sent. */
+  rosters = $state<Record<string, RosterEvent>>({});
+  /** Friend id -> last-seen time not yet reflected in `book` (see `seenOf`). */
+  seen = $state<Record<string, number>>({});
+  /** Hosts watched because the user picked them in "add friends" (until they count as working). */
+  extraWatch = $state<string[]>([]);
+  /**
+   * Friends that refused a forwarded message because they are waiting for an answer from you
+   * (a permission prompt, a question): shown as unread until their chat is viewed.
+   */
+  needsYou = $state<Record<string, true>>({});
+  /** Which friends the chat list shows. */
+  filter = $state<ListFilter>({ kind: "all" });
+  dialog = $state<Dialog>(null);
+  /** The friend whose action menu is open, and where. */
+  friendMenu = $state<{ id: string; x: number; y: number } | null>(null);
+  /** The friend whose menu just closed (a click on its "⋯" must not reopen it). */
+  friendMenuClosed: { id: string; at: number } | null = null;
+
   conns = $state<Conn[]>([]);
   view = $state<View>({ kind: "none" });
   /** Transient notice for failed actions, shown in the main area. */
@@ -118,17 +191,20 @@ class AppStore {
    * output) or "bell" (a bell / OSC 9 / OSC 777 notification). Cleared when the window is viewed.
    */
   attention = $state<Record<string, "output" | "bell">>({});
-  /** The Paneline window is visible and focused. */
+  /** The PaneLine window is visible and focused. */
   appActive = $state(true);
   /** paneKey -> manual raw-mode choice; cleared on the next screen switch. */
   rawOverride = $state<Record<string, boolean>>({});
 
-  /** Registered by the Composer / TerminalView components. */
+  /** Registered by the Composer / TerminalView / ChatList components. */
   focusComposer: () => void = () => {};
   focusTerminal: () => void = () => {};
+  focusSearch: () => void = () => {};
 
   private nextUid = 1;
   private started = false;
+  /** Hosts, settings and the book are loaded: the set of hosts to watch is known. */
+  private ready = $state(false);
   private noticeTimer: ReturnType<typeof setTimeout> | undefined;
   private pendingState = new Map<string, StateEvent>();
   private pendingLayout = new Map<string, LayoutEvent>();
@@ -150,12 +226,546 @@ class AppStore {
   private saving = new Set<keyof Settings>();
   private scanners = new Map<string, AlertScanner>();
   private lastNotified = new Map<string, number>();
+  /** The host list last sent to `watchHosts` (JSON), to send it only when it changes. */
+  private watchKey = "";
+  /** Hosts whose link has reported a roster at least once in this run. */
+  private rosterSeen = new Set<string>();
+  /** Friends a chat was opened for automatically since their agent last appeared. */
+  private autoTried = new Set<string>();
+  /** Friends with a `key` update (rename tracking) in flight. */
+  private rekeying = new Set<string>();
+  /** Host id -> the friend-name list (JSON) last published to it. */
+  private published = new Map<string, string>();
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
+  private seenDirty: Record<string, number> = {};
+  private seenTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Unsent composer text per friend; survives closing the chat connection and restarts. */
+  private drafts = new Map<string, string>();
+  private draftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Composer history per friend, kept while the chat connection is closed. */
+  private histories = new Map<string, string[]>();
+
+  // ---------- the address book ----------
+
+  friend(id: string | null | undefined): Friend | undefined {
+    return id ? this.book.friends.find((f) => f.id === id) : undefined;
+  }
+
+  /** The friend whose chat is in view. */
+  get shownFriend(): Friend | undefined {
+    const v = this.view;
+    return v.kind === "friend" ? this.friend(v.id) : undefined;
+  }
+
+  host(id: string): HostEntry | undefined {
+    return this.hosts.find((h) => h.id === id);
+  }
+
+  hostName(id: string): string {
+    return this.host(id)?.name ?? id;
+  }
+
+  /** The agents a host's link reports; empty unless the link is connected. */
+  agentsOn(hostId: string): AgentInfo[] {
+    const r = this.rosters[hostId];
+    return r?.status === "connected"
+      ? r.agents.filter((a) => a.key !== LINK_SESSION)
+      : [];
+  }
+
+  /** What the host link says about a friend right now; undefined = offline. */
+  agentOf(f: Friend): AgentInfo | undefined {
+    return this.agentsOn(f.hostId).find((a) => a.key === f.key);
+  }
+
+  friendOfAgent(hostId: string, key: string): Friend | undefined {
+    return this.book.friends.find((f) => f.hostId === hostId && f.key === key);
+  }
+
+  connOfFriend(id: string): Conn | undefined {
+    return this.conns.find((c) => c.friendId === id);
+  }
+
+  /** When the friend's chat was last looked at (host clock, like `AgentInfo.turnEnd`). */
+  seenOf(f: Friend): number {
+    return Math.max(f.lastSeen, this.seen[f.id] ?? 0);
+  }
+
+  private onScreen(friendId: string): boolean {
+    return (
+      this.view.kind === "friend" && this.view.id === friendId && this.appActive
+    );
+  }
+
+  statusOf(f: Friend): FriendStatus {
+    const a = this.agentOf(f);
+    const c = this.connOfFriend(f.id);
+    if (!a) return c?.status === "connected" ? "idle" : "offline";
+    const inView = this.onScreen(f.id);
+    if (this.needsYou[f.id] && !inView) return "unread";
+    if (a.working) return "working";
+    if (inView) return "idle";
+    const seen = this.seenOf(f);
+    if ((a.turnEnd ?? 0) > seen || (a.bell && a.activity > seen))
+      return "unread";
+    if (c && this.connAttention(c) === "bell") return "unread";
+    return "idle";
+  }
+
+  /** A forwarded message was refused because this friend is waiting for you: flag it. */
+  flagNeedsYou(id: string): void {
+    if (!this.onScreen(id)) this.needsYou[id] = true;
+  }
+
+  /** One line under a friend's name: its topic, or why it is offline. */
+  subtitleOf(f: Friend): string {
+    const a = this.agentOf(f);
+    if (a) return agentSubtitle(a);
+    const r = this.rosters[f.hostId];
+    if (!r || r.status === "connecting") return "正在连接主机…";
+    if (r.status === "error") return "主机未连接";
+    return "会话已结束";
+  }
+
+  /** The time shown on a friend's row: the last time it said something, or you did. */
+  whenOf(f: Friend): number {
+    const a = this.agentOf(f);
+    return Math.max(a?.turnEnd ?? 0, a?.working ? a.activity : 0, f.lastUsed);
+  }
+
+  /** Pinned first, then the most recent exchange (yours or the agent's) on top. */
+  get friendsSorted(): Friend[] {
+    const rank = (f: Friend) =>
+      Math.max(f.lastUsed, this.agentOf(f)?.turnEnd ?? 0, f.addedAt);
+    return [...this.book.friends].sort(
+      (a, b) =>
+        Number(b.pinned) - Number(a.pinned) ||
+        rank(b) - rank(a) ||
+        a.name.localeCompare(b.name),
+    );
+  }
+
+  groupsOf(friendId: string): Group[] {
+    return this.book.groups.filter((g) => g.members.includes(friendId));
+  }
+
+  /** Hosts that have at least one friend, in host-list order (the automatic host groups). */
+  get friendHosts(): HostEntry[] {
+    const ids = new Set(this.book.friends.map((f) => f.hostId));
+    return this.hosts.filter((h) => ids.has(h.id));
+  }
+
+  /** Agents on watched hosts that aren't friends yet, per host. */
+  get strangers(): { host: HostEntry; agents: AgentInfo[] }[] {
+    return this.hosts
+      .map((host) => ({
+        host,
+        agents: this.agentsOn(host.id).filter(
+          (a) => !this.friendOfAgent(host.id, a.key),
+        ),
+      }))
+      .filter((x) => x.agents.length > 0);
+  }
+
+  async loadBook(): Promise<void> {
+    try {
+      const [book, drafts] = await Promise.all([
+        api.getBook(),
+        api.getDrafts(),
+      ]);
+      this.book = book;
+      for (const [id, text] of Object.entries(drafts))
+        this.drafts.set(id, text);
+    } catch (e) {
+      this.flash(`读取好友列表失败：${errText(e)}`);
+    } finally {
+      this.bookLoaded = true;
+    }
+  }
+
+  /**
+   * Add agents as friends (already-added ones are skipped by the backend). Returns the new
+   * friends. Each is tagged on its host so a later rename is recognised, and starts as read.
+   */
+  async addFriends(
+    items: { hostId: string; agent: AgentInfo; name?: string }[],
+  ): Promise<Friend[]> {
+    if (items.length === 0) return [];
+    const before = new Set(this.book.friends.map((f) => f.id));
+    const req: NewFriend[] = items.map((x) => ({
+      hostId: x.hostId,
+      key: x.agent.key,
+      name: x.name ?? x.agent.key,
+      hostName: this.hostName(x.hostId),
+    }));
+    this.book = await api.addFriends(req);
+    const added = this.book.friends.filter((f) => !before.has(f.id));
+    for (const f of added) {
+      const a =
+        this.agentOf(f) ??
+        items.find((x) => x.hostId === f.hostId && x.agent.key === f.key)
+          ?.agent;
+      if (!a) continue;
+      this.markSeen(f.id, Math.max(a.activity, a.turnEnd ?? 0));
+      api.tagAgent(f.hostId, a.sessions, f.id).catch(() => {
+        // Not worth a notice: without the tag only rename tracking is lost.
+      });
+    }
+    return added;
+  }
+
+  /** Add one agent and open its chat (search results, host details). */
+  async addAndOpen(hostId: string, agent: AgentInfo): Promise<void> {
+    try {
+      const f =
+        this.friendOfAgent(hostId, agent.key) ??
+        (await this.addFriends([{ hostId, agent }]))[0];
+      if (f) this.openFriend(f.id);
+    } catch (e) {
+      this.flash(errText(e));
+    }
+  }
+
+  /** Change a friend. Returns an error text instead of throwing (shown by the caller's form). */
+  async patchFriend(id: string, patch: FriendPatch): Promise<string | null> {
+    try {
+      this.book = await api.updateFriend(id, patch);
+      if (patch.pinned) {
+        const f = this.friend(id);
+        if (f) this.ensureChat(f, false);
+      }
+      const c = this.connOfFriend(id);
+      if (c && patch.name) c.label = patch.name;
+      return null;
+    } catch (e) {
+      return errText(e);
+    }
+  }
+
+  /** `patchFriend` for one-click actions: a failure becomes a notice. */
+  async setFriend(id: string, patch: FriendPatch): Promise<void> {
+    const err = await this.patchFriend(id, patch);
+    if (err) this.flash(err);
+  }
+
+  /** Remove from the list (and its groups). The tmux session keeps running. */
+  async removeFriend(id: string): Promise<void> {
+    const c = this.connOfFriend(id);
+    if (c) await this.close(c.uid);
+    try {
+      this.book = await api.removeFriend(id);
+    } catch (e) {
+      this.flash(errText(e));
+      return;
+    }
+    this.forgetFriend(id);
+  }
+
+  private forgetFriend(id: string): void {
+    if (this.view.kind === "friend" && this.view.id === id)
+      this.view = { kind: "none" };
+    delete this.seen[id];
+    delete this.seenDirty[id];
+    delete this.needsYou[id];
+    this.histories.delete(id);
+    this.autoTried.delete(id);
+    if (this.drafts.get(id)) this.saveDraft(id, "");
+    this.drafts.delete(id);
+  }
+
+  /** End the friend's tmux session(s) — its programs are terminated — then remove it. */
+  async killFriend(id: string): Promise<void> {
+    const f = this.friend(id);
+    if (!f) return;
+    const a = this.agentOf(f);
+    try {
+      if (a) await api.killAgent(f.hostId, a.sessions);
+    } catch (e) {
+      this.flash(`结束会话失败：${errText(e)}`);
+      return;
+    }
+    await this.removeFriend(id);
+    api.refreshRoster(f.hostId).catch(() => {});
+  }
+
+  /** Create (`id` null) or replace a group. Returns an error text instead of throwing. */
+  async saveGroup(
+    id: string | null,
+    name: string,
+    members: string[],
+  ): Promise<string | null> {
+    try {
+      const before = new Set(this.book.groups.map((g) => g.id));
+      this.book = await api.saveGroup(id, name, members);
+      if (!id) {
+        const made = this.book.groups.find((g) => !before.has(g.id));
+        if (made) this.filter = { kind: "group", id: made.id };
+      }
+      return null;
+    } catch (e) {
+      return errText(e);
+    }
+  }
+
+  async deleteGroup(id: string): Promise<void> {
+    try {
+      this.book = await api.deleteGroup(id);
+      if (this.filter.kind === "group" && this.filter.id === id)
+        this.filter = { kind: "all" };
+    } catch (e) {
+      this.flash(errText(e));
+    }
+  }
+
+  /** Put a friend into a group, or take it out. */
+  async toggleMember(groupId: string, friendId: string): Promise<void> {
+    const g = this.book.groups.find((x) => x.id === groupId);
+    if (!g) return;
+    const members = g.members.includes(friendId)
+      ? g.members.filter((m) => m !== friendId)
+      : [...g.members, friendId];
+    const err = await this.saveGroup(g.id, g.name, members);
+    if (err) this.flash(err);
+  }
+
+  /**
+   * A new tmux session on a watched host, started in `cwd` with `command` typed into its
+   * shell; once the host's roster shows it, it becomes a friend (optionally in a group) and
+   * its chat opens. Throws with a readable message.
+   */
+  async createAgent(p: {
+    hostId: string;
+    name: string;
+    cwd: string | null;
+    command: string | null;
+    groupId: string | null;
+  }): Promise<void> {
+    await api.createAgent(p.hostId, p.name, p.cwd, p.command);
+    const agent = await this.waitAgent(p.hostId, (a) => a.key === p.name);
+    if (!agent)
+      throw new Error(
+        `会话已创建，但 ${this.hostName(p.hostId)} 的花名册里还没有出现 “${p.name}”。稍后可在“添加已有会话”里找到它。`,
+      );
+    const [f] = await this.addFriends([{ hostId: p.hostId, agent }]);
+    if (!f) return;
+    if (p.groupId) await this.toggleMember(p.groupId, f.id);
+    this.openFriend(f.id);
+  }
+
+  /** Wait until a watched host's roster has an agent matching `pick` (polling it meanwhile). */
+  private async waitAgent(
+    hostId: string,
+    pick: (a: AgentInfo) => boolean,
+    timeoutMs = 8000,
+  ): Promise<AgentInfo | undefined> {
+    const until = Date.now() + timeoutMs;
+    let nextPoll = 0;
+    for (;;) {
+      const a = this.agentsOn(hostId).find(pick);
+      if (a) return a;
+      if (Date.now() > until) return undefined;
+      if (Date.now() >= nextPoll) {
+        nextPoll = Date.now() + 1500;
+        api.refreshRoster(hostId).catch(() => {});
+      }
+      await new Promise((r) => setTimeout(r, 120));
+    }
+  }
+
+  /** Host details: make the agent that owns tmux session `session` a friend and open it. */
+  async openSession(host: HostEntry, session: string): Promise<void> {
+    this.watchHost(host.id);
+    const agent = await this.waitAgent(
+      host.id,
+      (a) => a.sessions.includes(session) || a.key === session,
+      6000,
+    );
+    if (!agent) {
+      const r = this.rosters[host.id];
+      this.flash(
+        r?.status === "error" && r.message
+          ? `无法连接 ${host.name}：${r.message}`
+          : `${host.name} 的花名册里没有会话 “${session}”。`,
+      );
+      return;
+    }
+    await this.addAndOpen(host.id, agent);
+  }
+
+  // ---------- rosters (host links) ----------
+
+  /** Start watching a host the user picked (it counts as working after its first roster). */
+  watchHost(id: string): void {
+    if (!this.extraWatch.includes(id))
+      this.extraWatch = [...this.extraWatch, id];
+  }
+
+  /** The host has a link (or is about to). */
+  isWatched(id: string): boolean {
+    return (
+      this.book.friends.some((f) => f.hostId === id) ||
+      (!this.isHidden(id) &&
+        (this.isWorking(id) || this.extraWatch.includes(id)))
+    );
+  }
+
+  /** Ids of the hosts whose link is connected (sorted, joined): changes only when the set does. */
+  private linkedHosts = $derived(
+    Object.values(this.rosters)
+      .filter((r) => r.status === "connected")
+      .map((r) => r.hostId)
+      .sort()
+      .join("\n"),
+  );
+
+  /**
+   * Publish the friend names to the hosts that don't have this list yet (debounced; a host
+   * whose link dropped gets it again when it is back). Failures are ignored: the next change
+   * or reconnect tries again.
+   */
+  private schedulePublish(names: string[]): void {
+    clearTimeout(this.publishTimer);
+    this.publishTimer = setTimeout(() => {
+      const key = JSON.stringify(names);
+      for (const hostId of this.linkedHosts.split("\n").filter(Boolean)) {
+        if (this.published.get(hostId) === key) continue;
+        this.published.set(hostId, key);
+        api.publishFriends(hostId, names).catch(() => {
+          if (this.published.get(hostId) === key) this.published.delete(hostId);
+        });
+      }
+    }, PUBLISH_DEBOUNCE_MS);
+  }
+
+  private onRoster(e: RosterEvent): void {
+    const mine = this.book.friends.filter((f) => f.hostId === e.hostId);
+    const wasUnread = new Set(
+      mine.filter((f) => this.statusOf(f) === "unread").map((f) => f.id),
+    );
+    this.rosters[e.hostId] = e;
+    if (e.status !== "connected") {
+      this.published.delete(e.hostId);
+      return;
+    }
+    const first = !this.rosterSeen.has(e.hostId);
+    this.rosterSeen.add(e.hostId);
+    this.markWorking(e.hostId);
+    this.reconcile(e.hostId);
+    this.touchSeen();
+    // What was already waiting when the link came up is shown as unread, not announced.
+    if (first) return;
+    for (const f of mine) {
+      if (!f.pinned || f.muted || wasUnread.has(f.id)) continue;
+      if (this.statusOf(f) !== "unread") continue;
+      const a = this.agentOf(f);
+      api.notify(f.name, a ? agentSubtitle(a) : "有新消息").catch(() => {});
+    }
+  }
+
+  /** After a roster: follow renames, open chats that were waiting for their agent. */
+  private reconcile(hostId: string): void {
+    const agents = this.agentsOn(hostId);
+    for (const f of this.book.friends) {
+      if (f.hostId !== hostId) continue;
+      const a = agents.find((x) => x.key === f.key);
+      if (!a) {
+        this.autoTried.delete(f.id);
+        const renamed = agents.find((x) => x.aid === f.id);
+        if (
+          renamed &&
+          !this.rekeying.has(f.id) &&
+          !this.friendOfAgent(hostId, renamed.key)
+        ) {
+          this.rekeying.add(f.id);
+          api
+            .updateFriend(f.id, { key: renamed.key })
+            .then((b) => (this.book = b))
+            .catch(() => {})
+            .finally(() => this.rekeying.delete(f.id));
+        }
+        // A chat whose session is gone has nothing left to show.
+        const c = this.connOfFriend(f.id);
+        if (c && !isLive(c) && !renamed) void this.close(c.uid);
+        continue;
+      }
+      const shown = this.view.kind === "friend" && this.view.id === f.id;
+      if (f.pinned || shown) this.ensureChat(f, false);
+    }
+  }
+
+  /**
+   * Make sure a friend has a chat connection, if its agent is there. `manual` = the user asked
+   * (opened it, pressed Retry): reconnect one that ended. Otherwise each friend is tried once
+   * per appearance of its agent, so a failing connection isn't retried on every roster.
+   */
+  ensureChat(f: Friend, manual: boolean): void {
+    const a = this.agentOf(f);
+    if (!a) return;
+    const c = this.connOfFriend(f.id);
+    if (c) {
+      if (manual && !isLive(c)) {
+        c.session = a.sessions[0];
+        void this.reconnect(c.uid);
+      }
+      return;
+    }
+    if (!manual && this.autoTried.has(f.id)) return;
+    this.autoTried.add(f.id);
+    const host = this.host(f.hostId);
+    if (!host) return;
+    void this.connect(host, f, a.sessions[0]);
+  }
+
+  /** Show a friend's chat (connecting it if its agent is there). */
+  openFriend(id: string): void {
+    const f = this.friend(id);
+    if (!f) return;
+    if (!(this.view.kind === "friend" && this.view.id === id)) {
+      this.flushSeen();
+      this.view = { kind: "friend", id };
+    }
+    const c = this.connOfFriend(id);
+    if (c) c.lastShown = Date.now();
+    this.ensureChat(f, true);
+    this.touchSeen();
+    if (this.raw) this.focusTerminal();
+    else this.focusComposer();
+  }
+
+  /** While a chat is on screen, everything its agent has said so far counts as seen. */
+  private touchSeen(): void {
+    const f = this.shownFriend;
+    if (!f || !this.appActive) return;
+    const a = this.agentOf(f);
+    if (!a) return;
+    const v = Math.max(a.activity, a.turnEnd ?? 0);
+    if (v > this.seenOf(f)) this.markSeen(f.id, v);
+  }
+
+  private markSeen(id: string, at: number): void {
+    this.seen[id] = at;
+    this.seenDirty[id] = at;
+    if (!this.seenTimer)
+      this.seenTimer = setTimeout(() => this.flushSeen(), SEEN_FLUSH_MS);
+  }
+
+  /** Persist pending last-seen times now (also called when leaving a chat). */
+  flushSeen(): void {
+    clearTimeout(this.seenTimer);
+    this.seenTimer = undefined;
+    const dirty = this.seenDirty;
+    if (Object.keys(dirty).length === 0) return;
+    this.seenDirty = {};
+    api.markSeen(dirty).catch(() => {
+      // Kept locally for this run; the next change tries again.
+    });
+  }
+
+  // ---------- chats ----------
 
   get shown(): Conn | undefined {
     const v = this.view;
-    return v.kind === "conn"
-      ? this.conns.find((c) => c.uid === v.uid)
-      : undefined;
+    return v.kind === "friend" ? this.connOfFriend(v.id) : undefined;
   }
 
   /** Colour preset of the terminal area (unknown ids fall back to the default). */
@@ -202,15 +812,15 @@ class AppStore {
     const c = this.conns.find((x) => x.id === connId);
     const w = c?.windows.find((x) => x.panes.some((p) => p.id === paneId));
     if (!c || !w) return;
-    const onScreen =
-      this.view.kind === "conn" && this.view.uid === c.uid && w.active;
+    const inView =
+      this.view.kind === "friend" && this.view.id === c.friendId && w.active;
     const k = `${c.uid}:${w.id}`;
     if (alerts.length > 0) {
-      if (onScreen && this.appActive) return;
+      if (inView && this.appActive) return;
       if (this.attention[k] !== "bell") this.attention[k] = "bell";
-      if (!this.isMuted(c.hostId))
+      if (!this.friend(c.friendId)?.muted)
         this.notifyAlert(c, w.name, pk, alerts[alerts.length - 1]);
-    } else if (!onScreen && !this.attention[k]) {
+    } else if (!inView && !this.attention[k]) {
       this.attention[k] = "output";
     }
   }
@@ -220,17 +830,16 @@ class AppStore {
     const now = Date.now();
     if (now - (this.lastNotified.get(pk) ?? 0) < 4000) return;
     this.lastNotified.set(pk, now);
-    const where = `${c.label} · ${windowName}`;
+    const name = this.friend(c.friendId)?.name ?? c.label;
+    const where = c.windows.length > 1 ? `${name} · ${windowName}` : name;
     const title = a.title ? `${a.title} — ${where}` : where;
-    const body = a.body ?? (a.title ? "" : "Needs your attention (bell)");
+    const body = a.body ?? (a.title ? "" : "在等你（响铃）");
     api.notify(title, body).catch(() => {});
   }
 
   get selectedHost(): HostEntry | undefined {
     const v = this.view;
-    return v.kind === "host"
-      ? this.hosts.find((h) => h.id === v.hostId)
-      : undefined;
+    return v.kind === "hosts" && v.hostId ? this.host(v.hostId) : undefined;
   }
 
   byId(connId: string): Conn | undefined {
@@ -270,28 +879,40 @@ class AppStore {
     if (this.started) return;
     this.started = true;
     await initBackend();
-    // The terminals follow the selected preset, including optimistic changes from the picker.
     $effect.root(() => {
+      // The terminals follow the selected preset, including optimistic changes from the picker.
       $effect(() => terminals.setTheme(this.termPreset.theme));
       // Viewing a window clears its mark (once the app is in front).
       $effect(() => {
-        const v = this.view;
-        if (v.kind !== "conn" || !this.appActive) return;
-        const c = this.conns.find((x) => x.uid === v.uid);
-        const w = c && activeWindow(c);
-        if (!c || !w) return;
+        const c = this.shown;
+        if (!c || !this.appActive) return;
+        const w = activeWindow(c);
+        if (!w) return;
         const k = `${c.uid}:${w.id}`;
         if (untrack(() => this.attention[k])) delete this.attention[k];
       });
-      // Dock badge: windows that asked for attention (muted hosts don't count).
+      // Coming back to the app with a chat open: what it shows is now seen.
       $effect(() => {
-        const live = new Set(
-          this.conns
-            .filter((c) => !this.isMuted(c.hostId))
-            .flatMap((c) => c.windows.map((w) => `${c.uid}:${w.id}`)),
-        );
-        const n = Object.entries(this.attention).filter(
-          ([k, v]) => v === "bell" && live.has(k),
+        void this.appActive;
+        void this.view;
+        untrack(() => {
+          this.touchSeen();
+          const f = this.shownFriend;
+          if (f && this.appActive && this.needsYou[f.id])
+            delete this.needsYou[f.id];
+        });
+      });
+      // Tell every reachable host the names agents may address with `paneline send`.
+      $effect(() => {
+        if (!this.ready) return;
+        const names = this.book.friends.map((f) => f.name);
+        void this.linkedHosts;
+        untrack(() => this.schedulePublish(names));
+      });
+      // Dock badge: friends waiting for you (muted ones don't count).
+      $effect(() => {
+        const n = this.book.friends.filter(
+          (f) => !f.muted && this.statusOf(f) === "unread",
         ).length;
         api.setAttentionCount(n).catch(() => {});
       });
@@ -308,6 +929,27 @@ class AppStore {
           this.termFont.css,
         ),
       );
+      // Keep a link to every host that has a friend, and to the other hosts that work.
+      $effect(() => {
+        if (!this.ready) return;
+        const refs = this.hosts
+          .filter((h) => this.isWatched(h.id))
+          .map((h) => ({ id: h.id, target: $state.snapshot(h.target) }));
+        const key = JSON.stringify(refs);
+        untrack(() => {
+          if (key === this.watchKey) return;
+          this.watchKey = key;
+          const ids = new Set(refs.map((r) => r.id));
+          for (const id of Object.keys(this.rosters))
+            if (!ids.has(id)) {
+              delete this.rosters[id];
+              this.rosterSeen.delete(id);
+            }
+          api
+            .watchHosts(refs)
+            .catch((e) => this.flash(`无法开始监视主机：${errText(e)}`));
+        });
+      });
     });
     terminals.hooks = {
       isRaw: (connId, paneId) => this.isRaw(connId, paneId),
@@ -335,13 +977,20 @@ class AppStore {
     window.addEventListener("focus", syncActive);
     window.addEventListener("blur", syncActive);
     document.addEventListener("visibilitychange", syncActive);
+    window.addEventListener("beforeunload", () => this.flushSeen());
     await Promise.all([
       events.onOutput((e) => terminals.output(e.connId, e.paneId, e.dataB64)),
       events.onRestore((e) => terminals.restore(e)),
       events.onState((e) => this.onState(e)),
       events.onLayout((e) => this.onLayout(e)),
+      events.onRoster((e) => this.onRoster(e)),
     ]);
-    await Promise.all([this.refreshHosts(), this.loadSettings()]);
+    await Promise.all([
+      this.refreshHosts(),
+      this.loadSettings(),
+      this.loadBook(),
+    ]);
+    this.ready = true;
     if (mockScenario) await mockScenario();
   }
 
@@ -362,7 +1011,7 @@ class AppStore {
       this.saved = s;
       this.adopt(s);
     } catch (e) {
-      this.flash(`Couldn’t read Paneline’s settings: ${errText(e)}`);
+      this.flash(`读取 PaneLine 的设置失败：${errText(e)}`);
     }
   }
 
@@ -398,7 +1047,7 @@ class AppStore {
           for (const k of keys)
             (this.settings as unknown as Record<string, unknown>)[k] =
               this.saved[k];
-          this.flash(`Couldn’t save ${what}: ${errText(e)}`);
+          this.flash(`保存${what}失败：${errText(e)}`);
           return;
         }
         this.saved = s;
@@ -420,7 +1069,7 @@ class AppStore {
     await this.persist(
       ["terminalTheme"],
       () => api.setTerminalTheme(this.settings.terminalTheme),
-      "the terminal colours",
+      "终端配色",
     );
   }
 
@@ -443,7 +1092,7 @@ class AppStore {
           this.settings.terminalFont,
           this.settings.terminalFontSize,
         ),
-      "the terminal font",
+      "终端字体",
     );
   }
 
@@ -465,7 +1114,7 @@ class AppStore {
     return this.settings.workingHosts.includes(id);
   }
 
-  /** Hide / unhide a host in the sidebar's host list (optimistic, persisted by the backend). */
+  /** Hide / unhide a host in the host list (optimistic, persisted by the backend). */
   async setHidden(id: string, hidden: boolean): Promise<void> {
     if (this.isHidden(id) === hidden) return;
     const before = this.settings.hiddenHosts;
@@ -482,28 +1131,7 @@ class AppStore {
     }
   }
 
-  isMuted(id: string): boolean {
-    return this.settings.mutedHosts.includes(id);
-  }
-
-  /** Per-host notification mute (no macOS notifications, no Dock badge; tab dots stay). */
-  async setMuted(id: string, muted: boolean): Promise<void> {
-    if (this.isMuted(id) === muted) return;
-    const before = this.settings.mutedHosts;
-    this.settings.mutedHosts = muted
-      ? [...before, id]
-      : before.filter((x) => x !== id);
-    try {
-      this.adopt(await api.setHostMuted(id, muted));
-    } catch (e) {
-      this.settings.mutedHosts = before;
-      this.flash(
-        `Couldn’t ${muted ? "mute" : "unmute"} the host: ${errText(e)}`,
-      );
-    }
-  }
-
-  /** Remember that ssh worked for this host (it then gets automatic session listings). Once per host. */
+  /** Remember that ssh worked for this host (it then gets a link and session listings). Once per host. */
   markWorking(id: string): void {
     if (this.isWorking(id)) return;
     this.settings.workingHosts = [...this.settings.workingHosts, id];
@@ -511,44 +1139,66 @@ class AppStore {
       .markHostWorking(id)
       .then((s) => this.adopt(s))
       .catch(() => {
-        // Not worth a notice: the host just won't auto-list sessions next time.
+        // Not worth a notice: the host just won't be watched automatically next time.
       });
   }
 
   async deleteHost(id: string): Promise<void> {
     try {
       await api.deleteConnection(id);
-      if (this.view.kind === "host" && this.view.hostId === id)
-        this.view = { kind: "none" };
+      if (this.view.kind === "hosts" && this.view.hostId === id)
+        this.view = { kind: "hosts", hostId: null };
       await this.refreshHosts();
     } catch (e) {
       this.flash(errText(e));
     }
   }
 
-  async connect(host: HostEntry, session: string): Promise<void> {
+  /** Open a chat connection to `session` (the friend's tmux session) and start attaching. */
+  private async connect(
+    host: HostEntry,
+    f: Friend,
+    session: string,
+  ): Promise<void> {
     const c: Conn = {
       uid: this.nextUid++,
       hostId: host.id,
+      friendId: f.id,
       id: null,
-      label: host.name,
+      label: f.name,
       target: host.target,
       session,
       status: "connecting",
       message: null,
       sessionName: session,
       windows: [],
-      history: [],
+      history: this.histories.get(f.id) ?? [],
       histIdx: null,
       histDraft: "",
-      draft: "",
+      draft: this.drafts.get(f.id) ?? "",
+      lastShown: Date.now(),
     };
     this.conns.push(c);
-    this.view = { kind: "conn", uid: c.uid };
+    this.trimChats();
     await this.startConnect(c.uid);
   }
 
-  /** The entry for `session` on `target`, preferring a live one. */
+  /** Close the least recently shown chats of friends that aren't pinned, beyond `MAX_CHATS`. */
+  private trimChats(): void {
+    const shownId = this.view.kind === "friend" ? this.view.id : null;
+    const loose = this.conns
+      .filter((c) => !this.friend(c.friendId)?.pinned)
+      .sort((a, b) => a.lastShown - b.lastShown);
+    let over = loose.length - MAX_CHATS;
+    for (const c of loose) {
+      if (over <= 0) break;
+      if (c.friendId === shownId) continue;
+      over--;
+      void this.close(c.uid);
+    }
+  }
+
+  /** The chat for `session` on `target`, preferring a live one. */
   connFor(target: ConnTarget, session: string): Conn | undefined {
     const matches = this.conns.filter(
       (c) =>
@@ -558,18 +1208,14 @@ class AppStore {
     return matches.find(isLive) ?? matches[0];
   }
 
-  /** Show the connection to `session` on `host` if there is one (reconnecting it if it ended), else connect. */
-  async open(host: HostEntry, session: string): Promise<void> {
-    const c = this.connFor(host.target, session);
-    if (!c) return this.connect(host, session);
-    this.view = { kind: "conn", uid: c.uid };
-    if (!isLive(c)) await this.reconnect(c.uid);
-  }
-
   /** Reconnect an entry that ended (error / disconnected) as a fresh backend connection. */
   async reconnect(uid: number): Promise<void> {
     const c = this.conns.find((x) => x.uid === uid);
     if (!c) return;
+    // The agent may have another member session by now (the one it had may be gone).
+    const f = this.friend(c.friendId);
+    const a = f && this.agentOf(f);
+    if (a && !a.sessions.includes(c.session)) c.session = a.sessions[0];
     if (c.id) terminals.disposeConn(c.id);
     c.id = null;
     c.windows = [];
@@ -584,7 +1230,8 @@ class AppStore {
     if (!c) return;
     this.inFlight++;
     try {
-      const id = await api.connect(c.target, c.session);
+      // Attach only: a session that vanished must not come back as an empty shell.
+      const id = await api.connect($state.snapshot(c.target), c.session, true);
       const now = entry();
       if (!now) {
         // Closed while connecting.
@@ -614,18 +1261,17 @@ class AppStore {
     }
   }
 
-  /** Disconnect (if live) and remove the entry. */
+  /** Disconnect (if live) and remove the chat. The friend stays; its session keeps running. */
   async close(uid: number): Promise<void> {
     const idx = this.conns.findIndex((x) => x.uid === uid);
     if (idx < 0) return;
     const c = this.conns[idx];
     const id = c.id;
     const live = isLive(c);
+    this.histories.set(c.friendId, $state.snapshot(c.history));
     this.conns.splice(idx, 1);
-    if (this.view.kind === "conn" && this.view.uid === uid) {
-      const next = this.conns[Math.min(idx, this.conns.length - 1)];
-      this.view = next ? { kind: "conn", uid: next.uid } : { kind: "none" };
-    }
+    for (const k of Object.keys(this.attention))
+      if (k.startsWith(`${uid}:`)) delete this.attention[k];
     if (id) {
       terminals.disposeConn(id);
       this.lastSize.delete(id);
@@ -723,7 +1369,7 @@ class AppStore {
     if (c?.status === "connected") void this.tmux(c, { type: "newWindow" });
   }
 
-  /** Send a composer line to the shown connection's active pane. */
+  /** Send a composer message to the shown chat's active pane. */
   async send(raw: string): Promise<boolean> {
     const c = this.shown;
     const p = c && activePane(c);
@@ -752,7 +1398,23 @@ class AppStore {
     }
     c.histIdx = null;
     terminals.get(c.id, p.id)?.term.scrollToBottom();
+    if (text.trim()) this.touchUsed(c.friendId);
     return true;
+  }
+
+  /**
+   * You just wrote to this friend (or forwarded it something): it moves up the chat list.
+   * Messages typed in quick succession are written once; `force` writes regardless.
+   */
+  touchUsed(friendId: string, force = false): void {
+    const f = this.friend(friendId);
+    const now = nowSec();
+    if (!f || (!force && now - f.lastUsed < 5)) return;
+    f.lastUsed = now;
+    api
+      .updateFriend(friendId, { lastUsed: now })
+      .then((b) => (this.book = b))
+      .catch(() => {});
   }
 
   // ---- composer draft and local history ----
@@ -760,12 +1422,28 @@ class AppStore {
 
   setDraft(c: Conn, text: string): void {
     c.draft = text;
+    this.saveDraft(c.friendId, text);
   }
 
   /** The user edited the input line: stop browsing history. */
   editDraft(c: Conn, text: string): void {
     c.draft = text;
     c.histIdx = null;
+    this.saveDraft(c.friendId, text);
+  }
+
+  /** Keep a friend's unsent text (debounced write; it survives closing the chat and restarts). */
+  private saveDraft(friendId: string, text: string): void {
+    if ((this.drafts.get(friendId) ?? "") === text) return;
+    this.drafts.set(friendId, text);
+    clearTimeout(this.draftTimers.get(friendId));
+    this.draftTimers.set(
+      friendId,
+      setTimeout(() => {
+        this.draftTimers.delete(friendId);
+        api.setDraft(friendId, this.drafts.get(friendId) ?? "").catch(() => {});
+      }, DRAFT_SAVE_MS),
+    );
   }
 
   /** ↑ at the first line: show the previous history entry. False if there is none. */

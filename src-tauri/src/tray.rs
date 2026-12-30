@@ -1,6 +1,6 @@
 //! Menu-bar (tray) icon and the Mac-style window lifecycle: closing the window hides it while
-//! the app and its connections keep running; the Dock icon or the tray's "Show Paneline" brings
-//! it back; ⌘Q or the tray's "Quit Paneline" exits.
+//! the app and its connections keep running; the Dock icon or the tray's "Show PaneLine" brings
+//! it back; ⌘Q or the tray's "Quit PaneLine" exits.
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -34,9 +34,9 @@ impl Tray {
 }
 
 pub fn setup(app: &AppHandle) -> tauri::Result<Tray> {
-    let show = MenuItem::with_id(app, "show", "Show Paneline", true, None::<&str>)?;
+    let show = MenuItem::with_id(app, "show", "Show PaneLine", true, None::<&str>)?;
     let status = MenuItem::with_id(app, "status", "No connections", false, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Paneline", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit PaneLine", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
@@ -47,11 +47,20 @@ pub fn setup(app: &AppHandle) -> tauri::Result<Tray> {
             &quit,
         ],
     )?;
-    TrayIconBuilder::with_id("main")
-        .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
-            "../icons/tray-template.png"
-        ))?)
-        .tooltip("Paneline")
+    let builder = TrayIconBuilder::with_id("main");
+    // macOS: a template image, recoloured by the menu bar. Elsewhere a black template would
+    // vanish on a dark taskbar: use the app icon.
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+        "../icons/tray-template.png"
+    ))?);
+    #[cfg(not(target_os = "macos"))]
+    let builder = match app.default_window_icon() {
+        Some(icon) => builder.icon(icon.clone()),
+        None => builder,
+    };
+    builder
+        .tooltip("PaneLine")
         .menu(&menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {

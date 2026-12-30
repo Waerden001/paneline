@@ -1,16 +1,26 @@
 //! OWNER: architect.
+pub mod book;
+#[cfg(feature = "app")]
 mod commands;
+#[cfg(all(test, unix))]
+mod e2e;
 pub mod error;
+pub mod files;
 pub mod settings;
 pub mod ssh;
+#[cfg(feature = "app")]
 mod state;
 pub mod tmux;
+#[cfg(feature = "app")]
 mod tray;
 pub mod types;
 
+#[cfg(feature = "app")]
 use std::sync::Arc;
+#[cfg(feature = "app")]
 use tauri::{Manager as _, RunEvent, WindowEvent};
 
+#[cfg(feature = "app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -25,6 +35,12 @@ pub fn run() {
             app.manage(state::AppState {
                 store,
                 settings,
+                book: book::BookStore::new(
+                    dir.join("friends.json"),
+                    dir.join("drafts.json"),
+                    dir.join("sent.jsonl"),
+                ),
+                roster: tmux::roster::Roster::new(sink.clone()),
                 tmux: tmux::Manager::new(sink),
             });
             app.manage(tray::setup(app.handle())?);
@@ -66,13 +82,36 @@ pub fn run() {
             commands::set_tray_status,
             commands::notify,
             commands::set_attention_count,
+            commands::watch_hosts,
+            commands::refresh_roster,
+            commands::create_agent,
+            commands::kill_agent,
+            commands::tag_agent,
+            commands::get_book,
+            commands::add_friends,
+            commands::update_friend,
+            commands::remove_friend,
+            commands::save_group,
+            commands::delete_group,
+            commands::mark_seen,
+            commands::get_drafts,
+            commands::set_draft,
+            commands::deliver,
+            commands::publish_friends,
+            commands::read_remote_text,
+            commands::install_cli,
+            commands::cli_installed,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| match event {
-            // Dock icon clicked while the window is hidden.
+            // Dock icon clicked while the window is hidden (the event exists on macOS only;
+            // elsewhere the tray icon brings the window back).
+            #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => tray::show_main(app),
             RunEvent::ExitRequested { .. } => tray::set_quitting(),
-            _ => {}
+            _ => {
+                let _ = app;
+            }
         });
 }

@@ -5,6 +5,7 @@
 //
 // Deliberately framework-free: the hot path (output events -> term.write) never touches Svelte
 // reactivity. The UI learns about alternate-screen switches through `hooks.onAltChange`.
+import { isMac } from "$lib/platform";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import type { RestoreEvent } from "./api";
@@ -259,12 +260,20 @@ class TerminalRegistry {
     });
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== "keydown" || !this.hooks) return true;
+      // Off the Mac, Ctrl+C belongs to the remote program in raw mode: Ctrl+Shift+C copies.
+      if (!isMac && ev.ctrlKey && ev.shiftKey && ev.code === "KeyC") {
+        const text = term.getSelection();
+        if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+        return false;
+      }
       if (this.hooks.isRaw(connId, paneId)) return true;
       // Composer mode: keep copy / select-all on the terminal, send everything else to the
       // composer. Focus moves during keydown, so the character (or a paste) lands there.
       if (["Meta", "Shift", "Control", "Alt", "CapsLock"].includes(ev.key))
         return false;
-      if (ev.metaKey && (ev.key === "c" || ev.key === "a")) return true;
+      // (⌘C / ⌘A on a Mac; Ctrl+C / Ctrl+A elsewhere, where nothing is sent in this mode.)
+      const mod = isMac ? ev.metaKey : ev.ctrlKey && !ev.shiftKey;
+      if (mod && (ev.key === "c" || ev.key === "a")) return true;
       this.hooks.redirectToComposer();
       return false;
     });

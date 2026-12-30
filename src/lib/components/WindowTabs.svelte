@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { shortcut } from "$lib/platform";
   import { tick } from "svelte";
   import type { WindowInfo } from "$lib/api";
   import { activeWindow, app, type Conn } from "$lib/stores/app.svelte";
@@ -121,7 +122,7 @@
           role="tab"
           tabindex="0"
           aria-selected={w.active}
-          title={i < 9 ? `${w.name}  (⌘${i + 1})` : w.name}
+          title={i < 9 ? `${w.name}  (${shortcut(String(i + 1))})` : w.name}
           onmousedown={(e) => {
             // Switching windows must not take focus away from the composer / terminal.
             if (renaming !== w.id) e.preventDefault();
@@ -200,7 +201,7 @@
     <button
       type="button"
       class="new"
-      title="New window (⌘T)"
+      title={`New window (${shortcut("T")})`}
       aria-label="New window"
       disabled={!canAct}
       onmousedown={(e) => e.preventDefault()}
@@ -237,7 +238,7 @@
 <ConfirmDialog
   bind:open={confirmOpen}
   title="End this session?"
-  message={`“${endingWindow?.name ?? ""}” is the last window of session “${conn.sessionName}”. Closing it stops its programs and ends the session; Paneline then reconnects to a new, empty session.`}
+  message={`“${endingWindow?.name ?? ""}” is the last window of session “${conn.sessionName}”. Closing it stops its programs and ends the session; PaneLine then reconnects to a new, empty session.`}
   confirmLabel="End session"
   destructive
   onconfirm={() => {

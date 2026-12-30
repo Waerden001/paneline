@@ -1,30 +1,24 @@
 <script lang="ts">
-  import type { HostEntry } from "$lib/api";
+  // Host management: the list of hosts (ssh config, saved connections, this machine) on the
+  // left, one host's details and tmux sessions on the right. Friends live on these hosts; the
+  // chat list never shows them as such.
+  import type { HostEntry, LinkStatus } from "$lib/api";
   import { app } from "$lib/stores/app.svelte";
-  import StatusDot from "./StatusDot.svelte";
   import ConfirmDialog from "./ConfirmDialog.svelte";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
-  import AppearancePicker from "./AppearancePicker.svelte";
-
-  let { onnew }: { onnew: () => void } = $props();
+  import HostDetails from "./HostDetails.svelte";
 
   const visibleHosts = $derived(app.hosts.filter((h) => !app.isHidden(h.id)));
   const hiddenHosts = $derived(app.hosts.filter((h) => app.isHidden(h.id)));
+  const localHosts = $derived(visibleHosts.filter((h) => h.source === "local"));
   const configHosts = $derived(
     visibleHosts.filter((h) => h.source === "sshConfig"),
   );
   const savedHosts = $derived(visibleHosts.filter((h) => h.source === "saved"));
-  const selectedHostId = $derived(
-    app.view.kind === "host" ? app.view.hostId : null,
+  const selectedId = $derived(
+    app.view.kind === "hosts" ? app.view.hostId : null,
   );
-  const shownUid = $derived(app.view.kind === "conn" ? app.view.uid : null);
-
-  /** Show a connection; focus then goes to its composer (or terminal, in raw mode). */
-  function showConn(uid: number) {
-    if (shownUid !== uid) app.view = { kind: "conn", uid };
-    else if (app.raw) app.focusTerminal();
-    else app.focusComposer();
-  }
+  const host = $derived(app.selectedHost);
 
   // ---- right-click menu on host rows ----
   let menu = $state<{
@@ -35,8 +29,9 @@
   } | null>(null);
   let deleteTarget = $state<HostEntry | null>(null);
   let deleteOpen = $state(false);
+  let lastClosed: { id: string; at: number } | null = null;
 
-  function openMenu(e: MouseEvent, host: HostEntry) {
+  function openMenu(e: MouseEvent, h: HostEntry) {
     e.preventDefault();
     const row = e.currentTarget as HTMLElement;
     let { clientX: x, clientY: y } = e;
@@ -46,23 +41,17 @@
       x = r.left + 24;
       y = r.bottom;
     }
-    menu = { x, y, host, row };
+    menu = { x, y, host: h, row };
   }
 
   /** The row's "⋯" button: the same menu, opened under the button. */
-  function openMenuFrom(btn: HTMLElement, host: HostEntry) {
+  function openMenuFrom(btn: HTMLElement, h: HostEntry) {
     // A click on "⋯" while its menu is open: the menu already closed on pointerdown.
-    if (lastClosed?.id === host.id && performance.now() - lastClosed.at < 400)
+    if (lastClosed?.id === h.id && performance.now() - lastClosed.at < 400)
       return;
-    if (menu?.host.id === host.id) {
-      menu = null;
-      return;
-    }
     const r = btn.getBoundingClientRect();
-    menu = { x: r.left, y: r.bottom + 2, host, row: btn };
+    menu = { x: r.left, y: r.bottom + 2, host: h, row: btn };
   }
-
-  let lastClosed: { id: string; at: number } | null = null;
 
   function closeMenu(restoreFocus: boolean) {
     const row = menu?.row;
@@ -75,14 +64,12 @@
     const hidden = app.isHidden(h.id);
     const items: MenuItem[] = [
       {
-        label: hidden ? "Unhide host" : "Hide host",
-        onselect: () => void app.setHidden(h.id, !hidden),
+        label: "添加这台主机上的会话…",
+        onselect: () => (app.dialog = { kind: "addFriends", hostId: h.id }),
       },
       {
-        label: app.isMuted(h.id)
-          ? "Unmute notifications"
-          : "Mute notifications",
-        onselect: () => void app.setMuted(h.id, !app.isMuted(h.id)),
+        label: hidden ? "Unhide host" : "Hide host",
+        onselect: () => void app.setHidden(h.id, !hidden),
       },
     ];
     if (h.source === "saved")
@@ -98,21 +85,38 @@
   }
 
   function selectHost(h: HostEntry) {
-    app.view = { kind: "host", hostId: h.id };
+    app.view = { kind: "hosts", hostId: h.id };
   }
 
-  function describe(h: (typeof app.hosts)[number]): string {
+  function describe(h: HostEntry): string {
     const t = h.target;
     if (t.kind === "alias") return t.alias;
+    if (t.kind === "local") return "this machine";
     return `${t.user ? t.user + "@" : ""}${t.host}${t.port ? ":" + t.port : ""}`;
   }
+
+  /** The host link's state, for the dot on its row; undefined = not watched. */
+  function linkOf(h: HostEntry): LinkStatus | undefined {
+    return app.isWatched(h.id)
+      ? (app.rosters[h.id]?.status ?? "connecting")
+      : undefined;
+  }
+  const LINK_TEXT: Record<LinkStatus, string> = {
+    connected: "已连接：PaneLine 在监视这台主机上的会话",
+    connecting: "正在连接",
+    error: "连接不上（会一直重试）",
+  };
+  const friendCount = (h: HostEntry) =>
+    app.book.friends.filter((f) => f.hostId === h.id).length;
 </script>
 
 {#snippet hostRow(h: HostEntry, hidden: boolean)}
+  {@const link = linkOf(h)}
+  {@const n = friendCount(h)}
   <li>
     <div
       class="item"
-      class:selected={selectedHostId === h.id}
+      class:selected={selectedId === h.id}
       class:dimmed={hidden}
       class:menu-open={menu?.host.id === h.id}
       role="button"
@@ -130,29 +134,20 @@
     >
       {#if h.source === "saved"}
         <span class="badge saved" aria-hidden="true">★</span>
+      {:else if h.source === "local"}
+        <span class="badge local" aria-hidden="true">⌂</span>
       {:else}
         <span class="badge ssh" aria-hidden="true">&gt;_</span>
       {/if}
       <span class="name">{h.name}</span>
-      {#if app.isMuted(h.id)}
-        <svg
-          class="muted"
-          width="12"
-          height="12"
-          viewBox="0 0 16 16"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.4"
-          stroke-linecap="round"
-          stroke-linejoin="round"
+      {#if n > 0}<span class="count" title={`${n} 个好友`}>{n}</span>{/if}
+      {#if link}
+        <span
+          class="link {link}"
           role="img"
-          aria-label="Notifications muted"
-        >
-          <title>Notifications muted</title>
-          <path d="M4.5 6.5a3.5 3.5 0 0 1 6.2-2.2M11.5 7v2.5l1.5 2H5.5" />
-          <path d="M6.8 13.5a1.4 1.4 0 0 0 2.4 0" />
-          <path d="M2.5 2.5l11 11" />
-        </svg>
+          title={LINK_TEXT[link]}
+          aria-label={LINK_TEXT[link]}
+        ></span>
       {/if}
       <button
         type="button"
@@ -177,88 +172,30 @@
   </li>
 {/snippet}
 
-<aside class="sidebar">
-  <header class="brand">
-    <span>Persistent tmux manager</span>
-  </header>
+<div class="hosts-page">
+  <nav class="hostlist" aria-label="Hosts">
+    <div class="section-head">
+      <h2>主机</h2>
+      <button
+        type="button"
+        class="icon-btn add"
+        title="New connection"
+        aria-label="New connection"
+        onclick={() => (app.dialog = { kind: "newConnection" })}
+      >
+        +
+      </button>
+    </div>
 
-  <div class="scroll">
-    {#if app.conns.length > 0}
-      <section>
-        <h2>Connections</h2>
-        <ul>
-          {#each app.conns as c (c.uid)}
-            <li>
-              <div
-                class="item"
-                class:selected={shownUid === c.uid}
-                role="button"
-                tabindex="0"
-                title={`${c.label} — session ${c.sessionName}`}
-                onclick={() => showConn(c.uid)}
-                onkeydown={(e) => {
-                  if (e.target !== e.currentTarget) return;
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    showConn(c.uid);
-                  }
-                }}
-              >
-                <StatusDot status={c.status} />
-                <span class="name">{c.label}</span>
-                {#if app.connAttention(c) && !(app.view.kind === "conn" && app.view.uid === c.uid)}
-                  {@const a = app.connAttention(c)}
-                  <span
-                    class="att {a}"
-                    title={a === "bell"
-                      ? "A window needs your attention"
-                      : "New output"}
-                    aria-label={a === "bell"
-                      ? "A window needs your attention"
-                      : "New output"}
-                  ></span>
-                {/if}
-                <span class="meta">{c.sessionName}</span>
-                <button
-                  type="button"
-                  class="icon-btn hover-only"
-                  title={c.status === "disconnected" || c.status === "error"
-                    ? "Close"
-                    : "Disconnect (the tmux session keeps running)"}
-                  aria-label={c.status === "disconnected" ||
-                  c.status === "error"
-                    ? "Close"
-                    : "Disconnect"}
-                  onclick={(e) => {
-                    e.stopPropagation();
-                    void app.close(c.uid);
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-            </li>
-          {/each}
-        </ul>
-      </section>
-    {/if}
-
-    <section>
-      <div class="section-head">
-        <h2>Hosts</h2>
-        <button
-          type="button"
-          class="icon-btn add"
-          title="New connection"
-          aria-label="New connection"
-          onclick={onnew}
-        >
-          +
-        </button>
-      </div>
-
+    <div class="scroll">
       {#if app.hostsError}
         <p class="error">{app.hostsError}</p>
+      {/if}
+
+      {#if localHosts.length > 0}
+        <ul>
+          {#each localHosts as h (h.id)}{@render hostRow(h, false)}{/each}
+        </ul>
       {/if}
 
       {#if configHosts.length > 0}
@@ -315,16 +252,35 @@
           “New connection”.
         </p>
       {/if}
-    </section>
-  </div>
+    </div>
 
-  <footer>
-    <button type="button" class="btn new" onclick={onnew}>
-      New connection
-    </button>
-    <AppearancePicker />
-  </footer>
-</aside>
+    <div class="foot">
+      <button
+        type="button"
+        class="btn new"
+        onclick={() => (app.dialog = { kind: "newConnection" })}
+      >
+        New connection
+      </button>
+    </div>
+  </nav>
+
+  <div class="detail">
+    {#if host}
+      <HostDetails {host} />
+    {:else}
+      <div class="pick">
+        <h1>
+          {app.hosts.length ? "选择一台主机" : "Add your first host"}
+        </h1>
+        <p>
+          好友（agent）运行在这些主机的 tmux
+          会话里。在这里测试连接、查看每台主机上的会话；已连通的主机会被持续监视，它上面的会话可以随时加为好友。
+        </p>
+      </div>
+    {/if}
+  </div>
+</div>
 
 {#if menu}
   <ContextMenu
@@ -338,56 +294,54 @@
 <ConfirmDialog
   bind:open={deleteOpen}
   title={`Delete “${deleteTarget?.name ?? ""}”?`}
-  message="The saved connection is removed from Paneline. Nothing changes on the host, and its tmux sessions keep running."
+  message="The saved connection is removed from PaneLine. Nothing changes on the host, and its tmux sessions keep running."
   confirmLabel="Delete"
   destructive
   onconfirm={() => deleteTarget && app.deleteHost(deleteTarget.id)}
 />
 
 <style>
-  .sidebar {
-    width: 240px;
+  .hosts-page {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .hostlist {
+    width: 220px;
     flex: none;
     display: flex;
     flex-direction: column;
-    background: var(--sidebar-bg);
-    border-right: 1px solid var(--border);
     min-height: 0;
+    border-right: 1px solid var(--border);
+    background: var(--surface-2);
   }
-  .brand {
+  .detail {
+    flex: 1;
+    min-width: 0;
     display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 16px 16px 12px;
-    font-weight: 600;
-    font-size: 14px;
-    letter-spacing: -0.01em;
+    flex-direction: column;
+    min-height: 0;
   }
   .scroll {
     flex: 1;
     overflow-y: auto;
     padding: 0 8px 8px;
   }
-  section + section {
-    margin-top: 16px;
-  }
   .section-head {
+    flex: none;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding-right: 4px;
+    padding: 12px 12px 6px 8px;
   }
   h2 {
     margin: 0;
-    padding: 6px 8px;
-    font-size: 11px;
+    padding: 0 8px;
+    font-size: 13px;
     font-weight: 600;
-    color: var(--text-3);
-    text-transform: uppercase;
-    letter-spacing: 0.04em;
   }
   h3 {
-    margin: 6px 0 2px;
+    margin: 8px 0 2px;
     padding: 0 8px;
     font-size: 11px;
     font-weight: 500;
@@ -432,35 +386,41 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .meta {
-    flex: 0 1 auto;
-    max-width: 38%;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--text-3);
-    font-family: var(--mono);
-    font-size: 11px;
-  }
-  .muted {
+  .count {
     flex: none;
-    color: var(--text-3);
+    padding: 0 5px;
+    border-radius: 8px;
+    background: var(--grey-150);
+    color: var(--text-2);
+    font-size: 10.5px;
+    line-height: 15px;
   }
-  /* Attention marks: grey = new output, amber = bell / notification. */
-  .att {
+  .item.selected .count,
+  .item:hover .count {
+    background: var(--grey-200);
+  }
+  /* The host link: green = watched and reachable, amber = connecting, red = unreachable. */
+  .link {
     flex: none;
     width: 7px;
     height: 7px;
     border-radius: 50%;
+    background: var(--grey-400);
   }
-  .att.output {
-    background: var(--text-3);
-    opacity: 0.7;
+  .link.connected {
+    background: var(--green);
   }
-  .att.bell {
-    background: #f08c00;
-    box-shadow: 0 0 0 2px color-mix(in srgb, #f08c00 25%, transparent);
+  .link.connecting {
+    background: var(--amber);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+  .link.error {
+    background: var(--red);
+  }
+  @keyframes pulse {
+    50% {
+      opacity: 0.35;
+    }
   }
   /* Host-kind badges: same rounded tile, different glyph and colour. */
   .badge {
@@ -496,25 +456,24 @@
     font-family: var(--font);
     font-size: 11px;
   }
+  .badge.local {
+    border-color: var(--border-strong);
+    background: var(--grey-100);
+    color: var(--text-2);
+    font-family: var(--font);
+    font-size: 12px;
+  }
   .item :global(.hover-only) {
-    visibility: hidden;
+    display: none;
   }
   .item:hover :global(.hover-only),
   .item:focus-within :global(.hover-only),
-  .item.selected :global(.hover-only),
   .item.menu-open :global(.hover-only),
-  .item :global(.hover-only.armed),
   .item :global(.hover-only:focus-visible) {
-    visibility: visible;
+    display: block;
   }
   .icon-btn {
     flex: none;
-  }
-  .icon-btn:focus-visible {
-    outline: 2px solid var(--focus-ring);
-    outline-offset: -1px;
-  }
-  .icon-btn {
     border: none;
     background: transparent;
     color: var(--text-3);
@@ -525,6 +484,10 @@
     line-height: 20px;
     padding: 0;
     cursor: default;
+  }
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -1px;
   }
   .icon-btn:hover {
     background: var(--grey-200);
@@ -587,15 +550,35 @@
     font-size: 12px;
     line-height: 1.45;
   }
-  footer {
-    position: relative;
+  .foot {
+    flex: none;
     display: flex;
-    gap: 6px;
-    padding: 12px;
+    padding: 10px 12px;
     border-top: 1px solid var(--border);
   }
   .new {
     flex: 1;
     min-width: 0;
+  }
+  .pick {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 32px;
+    text-align: center;
+  }
+  .pick h1 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .pick p {
+    max-width: 380px;
+    margin: 0;
+    color: var(--text-3);
+    line-height: 1.55;
   }
 </style>

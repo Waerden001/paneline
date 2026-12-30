@@ -1,6 +1,6 @@
 <script lang="ts">
   // An ssh / backend error for people: a one-line summary, an optional "Hide host" action for
-  // git-only servers, and the original text (with Paneline's echoed scripts collapsed) under a
+  // git-only servers, and the original text (with PaneLine's echoed scripts collapsed) under a
   // "Details" disclosure. `inline` is the compact form used inside banners.
   import type { ConnTarget } from "$lib/api";
   import { codeSegments, explainError } from "$lib/errors";

@@ -21,7 +21,7 @@ export const FONTS: readonly TerminalFont[] = [
   {
     id: "system",
     name: "SF Mono (system)",
-    css: 'ui-monospace, "SF Mono", Menlo, monospace',
+    css: 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace',
     builtIn: true,
   },
   { id: "menlo", name: "Menlo", css: "Menlo, monospace", builtIn: true },

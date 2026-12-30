@@ -20,8 +20,8 @@
     <div class="head">
       <span class="icon" aria-hidden="true">!</span>
       <div class="titles">
-        <h2>Couldn’t connect to {conn.label}</h2>
-        <p class="sub">Session <span class="mono">{conn.session}</span></p>
+        <h2>无法连接 {conn.label}</h2>
+        <p class="sub">会话 <span class="mono">{conn.session}</span></p>
       </div>
     </div>
     <ErrorView
@@ -32,7 +32,7 @@
     />
     <div class="row">
       <button type="button" class="btn" onclick={() => app.close(conn.uid)}>
-        Dismiss
+        关闭
       </button>
       <button
         type="button"
@@ -40,7 +40,7 @@
         bind:this={retryBtn}
         onclick={() => app.reconnect(conn.uid)}
       >
-        Retry
+        重试
       </button>
     </div>
   </div>

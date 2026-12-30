@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex};
 
 mod client;
 pub mod protocol;
+pub mod roster; // one link per host: every agent on it, and actions on any of them
 pub mod sessions; // list / kill sessions over a one-off ssh call // control-mode line parser (%begin/%end/%error, %output, notifications)
 
 /// Session name used when the user doesn't pick one.
@@ -73,14 +74,30 @@ impl Manager {
     /// then EV_OUTPUT as output arrives. Reconnects automatically (with backoff) if the
     /// ssh process dies unexpectedly, until `disconnect`.
     pub async fn connect(&self, target: ConnTarget, session: String) -> AppResult<String> {
+        self.connect_with(target, session, false).await
+    }
+
+    /// `connect`, optionally refusing to create the session (`attach_only`): the connection
+    /// then ends in `error` when the session doesn't exist.
+    pub async fn connect_with(
+        &self,
+        target: ConnTarget,
+        session: String,
+        attach_only: bool,
+    ) -> AppResult<String> {
         if !protocol::is_valid_session(&session) {
             return Err(AppError::Invalid(format!(
                 "bad session name {session:?} (letters, digits, '-', '_', '.')"
             )));
         }
-        crate::ssh::target_args(&target)?; // validate before returning an id
+        crate::ssh::validate(&target)?; // before returning an id
         let id = uuid::Uuid::new_v4().to_string();
-        let conn = Arc::new(client::Conn::new(id.clone(), session, self.sink.clone()));
+        let conn = Arc::new(client::Conn::new(
+            id.clone(),
+            session,
+            attach_only,
+            self.sink.clone(),
+        ));
         self.conns
             .lock()
             .unwrap_or_else(|e| e.into_inner())

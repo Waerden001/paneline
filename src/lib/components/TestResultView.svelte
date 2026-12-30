@@ -39,7 +39,7 @@
         {result.tmuxVersion
           ? tmuxOk
             ? result.tmuxVersion
-            : `${result.tmuxVersion} — Paneline needs tmux 3.0 or newer`
+            : `${result.tmuxVersion} — PaneLine needs tmux 3.0 or newer`
           : "not found — tmux 3.x is required"}
       </dd>
       <dt>claude</dt>

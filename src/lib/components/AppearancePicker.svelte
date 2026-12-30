@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Sidebar-footer button + popover for the terminal colour presets. A click applies the preset
+  import { shortcut } from "$lib/platform";
+  // Chat-list-footer button + popover for the terminal colour presets. A click applies the preset
   // to every terminal at once and saves it; Escape or a click elsewhere closes the popover.
   import { tick } from "svelte";
   import { app } from "$lib/stores/app.svelte";
@@ -205,7 +206,7 @@
               type="button"
               class="btn step"
               aria-label="Smaller"
-              title="Smaller (⌘−)"
+              title={`Smaller (${shortcut("−")})`}
               disabled={size <= FONT_SIZE_MIN}
               onclick={() => app.bumpFontSize(-1)}
             >
@@ -216,7 +217,7 @@
               type="button"
               class="btn step"
               aria-label="Larger"
-              title="Larger (⌘+)"
+              title={`Larger (${shortcut("+")})`}
               disabled={size >= FONT_SIZE_MAX}
               onclick={() => app.bumpFontSize(1)}
             >
@@ -226,7 +227,8 @@
         </div>
       </div>
       <p class="hint">
-        Only fonts installed on this Mac are listed. ⌘0 resets the size.
+        Only fonts installed on this computer are listed. {shortcut("0")} resets the
+        size.
       </p>
     </div>
   {/if}

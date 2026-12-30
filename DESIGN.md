@@ -1,7 +1,10 @@
-# Paneline — design
+# PaneLine — design
 
-Paneline is a desktop client (Tauri 2 + SvelteKit SPA + TypeScript) for **persistent remote
-terminals with lag-free typing**.
+PaneLine is instant messaging where the friends are agents in tmux sessions: a desktop client
+(Tauri 2 + SvelteKit SPA + TypeScript) forked from PaneLine 0.4.0, whose **persistent remote
+terminals with lag-free typing** it keeps unchanged as the chat view. What the product is: `README.md`.
+This file is the code-level contract. The sections up to "UI" describe the
+PaneLine base (still accurate); "PaneLine additions" at the end describes what was added.
 
 - **Persistence** comes from tmux on the server. The app holds one long-lived
   `ssh <target> -- tmux -C new-session -A -s <session>` process per connection and speaks
@@ -10,7 +13,7 @@ terminals with lag-free typing**.
 - **Low lag** comes from a **local input line** (the composer). You type and edit locally;
   Enter sends the whole line in one write. Raw mode passes individual keys through for
   Ctrl-C, arrows, Tab, full-screen programs and menus.
-- Paneline runs the **system `ssh`** (never an SSH library): if `ssh <args>` works in the
+- PaneLine runs the **system `ssh`** (never an SSH library): if `ssh <args>` works in the
   user's terminal it works in the app, with the same error text when it doesn't.
 - Server requirements: `sshd` + `tmux` (3.x). Nothing else is installed on the server.
 
@@ -139,3 +142,98 @@ HostKeyAlias, AddKeysToAgent, Compression, IPQoS`). Never allow `ProxyCommand`,
   Raw-mode toggle (Ctrl+`), auto-on while the pane is on the alternate screen; quick keys:
   Esc, Ctrl-C, Tab, ↑, ↓, 1, 2, 3, ⏎.
 - Light, clean, native-feeling: system UI font for chrome, SF Mono/Menlo for terminal.
+
+## PaneLine additions
+
+### Build: the `app` cargo feature
+
+`src-tauri` builds two ways. With the default feature `app` it is the Tauri application
+(`commands.rs`, `state.rs`, `tray.rs`, `run()`). Without it (`--no-default-features`) it is the
+plain backend library: ssh, tmux, roster, address book, files. That builds and tests on a Linux
+box with no WebKit, which is where most development happens:
+
+```bash
+cd src-tauri
+cargo test --no-default-features                      # unit + end-to-end tests (needs tmux)
+cargo clippy --no-default-features --all-targets -- -D warnings
+cd .. && scripts/check-mac.sh    # type-check and lint the Tauri layer for macOS, from Linux
+scripts/check-win.sh             # the same for Windows
+```
+
+### Platforms and releases
+
+macOS and Windows. Platform differences live in a few places: `src/lib/platform.ts` (the
+shortcut modifier: ⌘ on a Mac, Ctrl+Shift elsewhere, since plain Ctrl combinations belong to
+the program in the terminal), `ssh::no_console` (no console window per ssh process on Windows),
+`tray.rs` (template icon on macOS, app icon elsewhere), `lib.rs` (the Dock reopen event is
+macOS-only), and `list_hosts` (the local host exists on Unix only).
+
+`.github/workflows/claude-release.yml` runs on a tag `claude-v<version>`: it checks the tag
+against `tauri.conf.json`, creates a pre-release, then builds on GitHub's macOS and Windows
+machines in parallel and uploads `PaneLine-<version>-universal.dmg` / `.zip` and
+`PaneLine-<version>-windows-x64-setup.exe`. `claude-ci.yml` runs on pushes to `claude-dev`.
+The branch `main` and tags `v*` of this repository belong to another PaneLine variant with its
+own `release.yml`; a tag runs only the workflows of the commit it points to, so the two never
+trigger each other.
+
+### The local host
+
+`ConnTarget::Local { tmux_socket }` runs commands with `sh -c` on this machine instead of
+`ssh`. Which tmux server they reach is decided by `$TMUX` alone (removed = the default server;
+set to `tmux_socket` = that server). `list_hosts` ends with a built-in entry `local` ("本机").
+
+**Test safety rule.** The machines this is developed on hold real work in their default tmux
+server. Under `cfg(test)`, `ssh::local_command` refuses every socket that is not inside a
+`pl-e2e-*` directory under the temp dir, and the test harness names its socket with `tmux -S`.
+`TMUX_TMPDIR` must not be used for isolation: tmux silently falls back to the default socket
+when that directory is missing.
+
+### Roster: one link per host (`tmux/roster.rs`)
+
+`watch_hosts(hosts)` sets the hosts to keep a link to. A link is a control-mode connection to
+the idle session `_paneline` (created on first use, never listed as an agent). A control client
+sees every session of the server and can act on any of them; only pane output is limited to its
+own session. Every 2 s (and after our own actions) the link runs `list-panes -a` and emits
+`pl://roster {hostId, status, message, agents[]}` when anything changed.
+
+- One agent = one tmux **session group** (sessions made with `new-session -t <group>` share
+  their windows) or a lone session. `key` = group or session name; `sessions` = members, most
+  recently used first; `sessions[0]` is the one to attach to.
+- `working` / `turnEnd` come from how `window_activity` moves between polls (`Tracker`), never
+  from a clock: busy from the first poll with new output; quiet after 2 polls without; a busy
+  spell with new output in at least 2 polls is a _turn_, and `turnEnd` is the activity time when
+  it went quiet. A single poll with output (status line, redraw) is a blip and leaves `turnEnd`
+  alone. First seen quiet: `turnEnd = activity`.
+- `bell` = tmux's `window_bell_flag`.
+- A link never gives up: `status: error` with ssh's or tmux's message, then retries (3 s … 60 s).
+- Actions over the link: `create_agent` (name must be free as a session and as a group; `~/` is
+  resolved against the server's HOME; the command is typed into the new shell), `kill_agent`,
+  `tag_agent` (`@paneline_id` = friend id on the session, so a renamed agent is found again).
+
+Looking at an agent is a separate connection (`connect(target, session, attachOnly = true)`):
+`attach-session -t =name`, which fails instead of creating the session.
+
+### Address book (`book.rs`)
+
+`friends.json` = `{friends[], groups[]}`; `drafts.json` = unsent composer text per friend;
+`sent.jsonl` = one line per forwarded message (who, to whom, how long; not the text). All in the
+app config dir, atomic writes. Friend names are unique case-insensitively; a taken name becomes
+`name@host`, then `name-2`. A new friend counts as seen now. Removing a friend removes it from
+its groups and drops its draft; it never touches the session.
+
+### Forwarding
+
+- `deliver(hostId, session, text, note)` pastes `text` into the active pane of `session` over
+  the link and presses Enter. It refuses, sending nothing, when the pane runs a shell
+  (`shell`), is in copy mode (`copyMode`), or shows a prompt where Enter would choose something
+  (`waitingApproval`, with the prompt's text). The prompt check (`protocol::approval_menu`) looks
+  at shape only: the bottom-most line starting with a cursor (`❯ › >`) is a numbered option
+  directly followed by the next number; or the last line asks `(y/n)`. It runs again after the
+  paste, before the Enter.
+- `read_remote_text(target, cwd, path)`: a draft file's text (up to 400 KB, UTF-8), one
+  short-lived ssh, path sent on stdin.
+- Cards from agents: `resources/paneline.sh`, installed as `~/.local/bin/paneline` by
+  `install_cli`. `paneline send <friend> -f <file>` puts one base64 line into a tmux buffer
+  named `paneline-out-<id>`; the link's poll picks such buffers up, deletes them and emits
+  `pl://card {hostId, id, from, to, source, body}`. The command delivers nothing itself.
+  `paneline who` prints the names published with `publish_friends`.

@@ -107,7 +107,7 @@
         host = t.alias;
         user = port = identityFile = proxyJump = "";
         options = [];
-      } else {
+      } else if (t.kind === "manual") {
         host = t.host;
         user = t.user ?? "";
         port = t.port != null ? String(t.port) : "";
@@ -157,7 +157,7 @@
         target: target(),
       });
       await app.refreshHosts();
-      app.view = { kind: "host", hostId: s.id };
+      app.view = { kind: "hosts", hostId: s.id };
       open = false;
     } catch (err) {
       saveError = errText(err);

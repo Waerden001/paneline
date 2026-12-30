@@ -16,7 +16,7 @@ export interface ExplainedError {
   kind: ErrorKind;
   /** One line for people. May contain `code` spans in backticks. */
   summary: string;
-  /** The original text with Paneline's echoed remote scripts collapsed; "" when nothing is left to show. */
+  /** The original text with PaneLine's echoed remote scripts collapsed; "" when nothing is left to show. */
   details: string;
 }
 
@@ -27,10 +27,10 @@ export interface ExplainOptions {
   canHide?: boolean;
 }
 
-const PANELINE_COMMAND = "<Paneline command>";
+const PANELINE_COMMAND = "<PaneLine command>";
 
 /**
- * Collapse Paneline's own remote scripts (`sh -c '…'`, single-line, never containing a single
+ * Collapse PaneLine's own remote scripts (`sh -c '…'`, single-line, never containing a single
  * quote) that servers echo back, e.g. git servers: "Invalid user (bob) attempting to run
  * 'sh -c 'PATH=…'' instead of a permitted command".
  */
@@ -53,6 +53,7 @@ const NO_COMMANDS =
 export function sshCommand(target: ConnTarget | null | undefined): string {
   if (!target) return "ssh <host>";
   if (target.kind === "alias") return `ssh ${target.alias}`;
+  if (target.kind === "local") return "tmux";
   const parts = ["ssh"];
   if (target.port) parts.push("-p", String(target.port));
   if (target.identityFile) parts.push("-i", target.identityFile);
@@ -74,9 +75,9 @@ export function explainError(
     };
   const details = stripScripts(raw);
 
-  // Paneline's own messages from the remote preamble ("Paneline: tmux … too old").
+  // PaneLine's own messages from the remote preamble ("PaneLine: tmux … too old").
   const lines = details.split("\n");
-  const own = lines.findIndex((l) => /^Paneline: /.test(l.trim()));
+  const own = lines.findIndex((l) => /^PaneLine: /.test(l.trim()));
   if (own >= 0) {
     const rest = lines
       .filter((_, i) => i !== own)

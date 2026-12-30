@@ -1,95 +1,125 @@
-# Paneline
+# PaneLine
 
-Persistent remote terminals with lag-free typing. Paneline keeps your sessions alive in **tmux
-on the server** and gives you a **local input line**: you type and edit locally, Enter sends the
-whole line at once. Closing the app or losing the network never kills anything remotely.
+和 agent 聊天的即时通信软件：好友是各台机器上 tmux session 里的 agent（Claude Code、Codex，或任何在终端里对话的程序）。
+PaneLine 只管"和谁聊、发什么、谁在等我"，不关心 agent 是什么、怎么实现、彼此什么关系。
 
-- Connects with your system `ssh`: if `ssh <host>` works in your terminal, it works here.
-- Talks to tmux in control mode, so scrolling, selection and copy are native (no tmux key
-  bindings or mouse-mode quirks).
-- The server only needs `sshd` and `tmux` 3.x.
+基于 [Paneline](https://github.com/gmailbob/paneline) 0.4.0 改造（Tauri 2 + SvelteKit + Rust）。聊天区就是原来的
+终端加本地输入框：session 活在服务器的 tmux 里，关掉应用或断网都不影响它；输入在本地编辑，回车整段发出。
 
-## Run
+- 用系统自带的 `ssh` 连接：终端里 `ssh <host>` 能通，这里就能通。
+- 服务器只需要 `sshd` 和 `tmux` 3.x。PaneLine 在每台主机上只留一个空闲的 `_paneline` session。
+- 代码层面的约定见 [DESIGN.md](DESIGN.md)。
+
+## 概念
+
+|          |                                                                                                                |
+| -------- | -------------------------------------------------------------------------------------------------------------- |
+| **好友** | 某台主机上的一个 agent（一个 tmux session 组，或一个单独的 session）。有全局唯一的名字、头像，可置顶、免打扰。 |
+| **群组** | 一个名字加一组好友，只用来组织和筛选；一个好友可以在多个群组里。每台主机另有一个自动群组。                     |
+| **转发** | 把一段文字（选中的内容、主机上的文稿文件、或 agent 自己备好的卡片）经你确认后发给另一个好友。                  |
+
+主机和密钥只在添加好友、新建好友、搜索和"主机"页里出现。
+
+## 使用
+
+1. **主机**（左栏底部）：主机来自 `~/.ssh/config`，也可以手动添加或粘贴一条 `ssh …` 命令。先 **Test**，再加载它的 session。
+2. **＋ → 添加已有会话**：列出各主机上还不是好友的 agent，勾选添加。**＋ → 新建好友**：选主机、工作目录和启动命令
+   （`claude` / `codex` / 自定义），PaneLine 新建 session 并加为好友。
+3. 点一个好友开始聊天。**Enter** 发送，**Shift+Enter** 换行，**↑/↓** 翻本地历史。短的单行文字按键入方式发送，
+   长的或多行的按粘贴发送，所以多行内容到 agent 那里是一条消息。草稿按好友保存。
+4. 左栏每一行：头像、名字、agent 当前的话题、最近活动时间。**工作中**有动态标记；**红点**表示它说完了一轮或在等你
+   （上次查看之后）。置顶的好友始终保持连接，并在变成未读时发系统通知。
+5. **群组**：左栏顶部的标签用于筛选；在好友的菜单里加入或移出群组。
+6. **Raw 模式**（`Ctrl+\``）把每个按键直接发给远端，用于 Ctrl-C、Tab、方向键和全屏程序；输入框上方的快捷键
+   （Esc、^C、Tab、↑ ↓、1 2 3、⏎）用来回答权限菜单。
+
+快捷键（Windows 上把 `⌘` 换成 `Ctrl+Shift`）：`⌘K` 搜索好友（未添加的 session 也能搜到，点开即添加），`⌘J` 回到输入框，`⌘N` 新建好友，
+`⌘T` 新建 tmux 窗口，`⌘1…9` 切换窗口，`⌘+ / ⌘− / ⌘0` 调整终端字号。
+
+删除好友只是把它移出列表，session 照常运行；"结束会话"才会终止它，并且需要确认。
+
+## 转发
+
+输入框上方的 **转发** 按钮打开转发框：正文可以是在终端里选中的文字、手写的内容，或者从主机上读出的文稿文件
+（路径相对该好友的工作目录，也可以是绝对路径或 `~/…`）。选一个或多个收件人后，每个收件人生成一张卡片，进入左栏底部的
+**待发送** 面板。此时什么都还没发。
+
+在待发送面板里，每张卡片的正文可以改，收件人可以换，然后逐张 **发送**，或者 **全部发送**。发出去的就是卡片上的正文，
+原样进入对方的输入框并回车。以下情况会拒绝发送并说明原因，卡片保留，处理完再点发送：
+
+- 对方停在"回车即选择"的提示上（权限审批、计划确认、y/n）。这时对方会亮红点。
+- 对方的窗口里是 shell 而不是 agent（文稿会被当成命令执行）。
+- 对方处于 tmux 复制模式，或者离线。
+
+agent 也可以自己备好卡片。在"主机"页给一台主机安装 `paneline` 命令后，agent 在自己的 session 里执行：
 
 ```bash
-npm install          # once
-cargo tauri dev      # development (hot reload); the dev server binds 127.0.0.1:1420 only
-cargo tauri build    # release app in src-tauri/target/release/bundle/
+paneline send builder -f drafts/release-checklist.md   # 或者把正文从标准输入传入
+paneline who                                                   # 可以发给谁
 ```
 
-Requirements: Node 22, Rust (stable, 1.92 or newer), the Tauri CLI (`cargo install tauri-cli --version "^2"`).
+这条命令不投递任何东西，只在 PaneLine 的待发送面板里生成一张等你确认的卡片。
 
-## Use
+## 下载
 
-1. Pick a host on the left: hosts come from `~/.ssh/config` (including `Include` files), plus
-   connections you saved with **New connection** (a form, or paste an `ssh …` command).
-   Hosts you don't use as shells (git-only servers, for example) can be hidden from the row's
-   hover button or right-click menu; they move to a collapsed **Hidden** group.
-2. **Test** shows latency, OS, tmux and Claude Code versions, or ssh's own error text.
-3. **Connect** attaches to (or creates) the tmux session, `paneline` by default. The
-   **Sessions** list under it shows every tmux session on the host, to attach to or end one.
-   It loads by itself only for hosts that have worked before; otherwise click **Load sessions**,
-   so just selecting a host never runs ssh against it.
-4. Type in the input line at the bottom:
-   - **Enter** sends, **Shift+Enter** adds a new line, **↑/↓** walk your local history.
-   - Short single-line text is typed as keys followed by Enter. Long or multi-line text is
-     delivered as a paste (tmux adds bracketed-paste markers only if the program wants them),
-     so a multi-line prompt to Claude Code arrives as one message.
-5. **Raw mode** (`Ctrl+\``) sends every key straight to the remote: for Ctrl-C, Tab completion,
-   arrow keys and full-screen programs. While it's on, the input line is replaced by a slim
-   bar so it's clear where typing goes. It switches on by itself while a pane is on the
-   alternate screen (vim, less, htop) and off again when it leaves.
-6. The quick keys (Esc, ^C, Tab, ↑ ↓ ← →, ⌫ delete, ⌦ forward delete, 1, 2, 3, ⏎) answer
-   menus such as Claude Code's permission prompts and edit the remote line without leaving
-   the input line.
+发布页：<https://github.com/Waerden001/paneline/releases>，本分支的版本以 `claude-v` 开头（标为 pre-release）。
 
-Shortcuts: `Cmd+T` new window, `Cmd+1…9` select window, `Cmd+K` focus the input line (also
-leaves raw mode).
+- **macOS**（Apple silicon 与 Intel 通用）：`PaneLine-<版本>-universal.dmg`。应用没有公证，第一次打开要右键选"打开"，
+  或执行 `xattr -dr com.apple.quarantine /Applications/PaneLine.app`。macOS 默认的文件系统不区分大小写，
+  所以 `PaneLine.app` 和上游的 `Paneline.app` 不能同时放在 `/Applications`；两者的配置目录不同，互不影响。
+- **Windows**（x64）：`PaneLine-<版本>-windows-x64-setup.exe`。安装包没有签名，SmartScreen 提示时选"更多信息 → 仍要运行"。
+  使用 Windows 10 / 11 自带的 OpenSSH 客户端。快捷键把 `⌘` 换成 `Ctrl+Shift`（如 `Ctrl+Shift+K` 搜索），
+  终端里复制用 `Ctrl+Shift+C`。没有"本机"主机（Windows 上没有 tmux）。
 
-If the connection drops, Paneline reconnects by itself (1, 2, 5, 10 s backoff), re-attaches and
-redraws every pane.
+Windows 版目前只保证能编译和打包，还没有在真机上运行过。
 
-## Where Paneline keeps things
+## 构建与发布
 
-Everything stays on your Mac, in `~/Library/Application Support/dev.bobchou.paneline/`:
-`connections.json` (saved connections) and `settings.json` (hidden hosts, hosts that worked).
-Paneline writes nothing on the servers; tmux sessions are the only thing it leaves running.
+```bash
+npm install
+npm run tauri dev        # 开发（热重载；dev server 只绑定 127.0.0.1:1420）
+scripts/build-mac.sh     # Mac 上：通用包（ad-hoc 签名），打包到 dist/ 并安装到 /Applications
+npx tauri build --bundles nsis   # Windows 上：安装包在 src-tauri/target.noindex/release/bundle/nsis/
+```
 
-## How it works
+需要 Node 22、Rust stable（1.92 以上）。
 
-See [DESIGN.md](DESIGN.md). In short: one `ssh <target> -- tmux -C new-session -A -s <name>`
-process per connection; replies (`%begin … %end`) are matched to commands in order; pane output
-(`%output`) is decoded and written to xterm.js; input goes through `send-keys -H` (hex bytes) or
-`set-buffer` + `paste-buffer -p`.
+发布由 GitHub Actions 完成（`.github/workflows/claude-release.yml`）：把 `src-tauri/tauri.conf.json`、
+`src-tauri/Cargo.toml`、`package.json` 里的版本号改成新版本并提交到 `claude-dev`，然后
 
-## Development
+```bash
+git tag claude-v0.5.1 && git push origin claude-v0.5.1
+```
+
+工作流先核对 tag 与版本号一致，再在 GitHub 的 macOS 和 Windows 机器上各自构建，把 dmg、zip 和 exe 挂到该 tag 的
+pre-release 上。这个仓库的 `main` 分支和 `v*` tag 属于另一个 PaneLine 变体，两边的工作流文件名、tag 前缀都不同，互不触发。
+
+## 开发
 
 ```bash
 cd src-tauri
-cargo test --lib                                              # unit tests
-cargo run --example tmux_probe -- <ssh-alias> paneline-dev    # end-to-end probe against a real host
-npm run check                                                 # (repo root) Svelte/TypeScript checks
+cargo test --no-default-features      # 单元测试 + 端到端测试（需要 tmux；每个测试用自己的临时 tmux server）
+cd .. && npm run check                # Svelte / TypeScript 检查
+npm run dev                           # 在浏览器里用 mock 后端看界面
+scripts/check-mac.sh                  # 在 Linux 上对 macOS 构建做类型检查和 clippy
+scripts/check-win.sh                  # 同上，针对 Windows
 ```
 
-`npm run dev` alone serves the UI in a browser with a mock backend.
+不带 `app` 特性时，`src-tauri` 是不依赖 WebKit 的纯后端库，可以在 Linux 服务器上构建和测试。
+端到端测试绝不会连到本机默认的 tmux server，原因和做法见 DESIGN.md 的 "Test safety rule"。
 
-## Known limitations
+## 数据存在哪里
 
-- No typing prediction inside full-screen programs: keys in raw mode still take a round trip.
-- One pane per window is shown at a time (a pane switcher appears when a window is split).
-- Unknown host keys and passphrase prompts aren't handled in-app yet: connect once with `ssh`
-  in a terminal (or use ssh-agent) first.
-- Closing the window doesn't quit: Paneline keeps running, and stays connected, in the Dock and
-  the menu bar (the `>_` icon shows how many connections are up). Click the Dock icon or "Show
-  Paneline" to bring it back; ⌘Q or "Quit Paneline" quits.
-- Background windows get a dot on their tab (and their connection in the sidebar): grey for new
-  output, amber when a program rings the bell or sends a notification (OSC 9 / OSC 777). An
-  amber one also posts a macOS notification and counts on the Dock badge. For Claude Code, pick
-  "Terminal bell" or "iTerm2" under `/config` → Notifications; iTerm2 style includes Claude's
-  message in the notification.
-  To keep a host quiet, use its ⋯ button (or right-click) → Mute notifications (its dots still show).
-- The app itself is light only; the terminal has 16 colour presets (palette button in the sidebar
-  footer): Paneline Light, One Light/Dark, Solarized Light/Dark, Catppuccin Latte/Mocha,
-  Gruvbox Light/Dark, Rosé Pine Dawn/Rosé Pine, Tokyo Night Day/Tokyo Night, Everforest Light,
-  Dracula, Ubuntu. The same popover sets the terminal font (from popular coding fonts installed
-  on the Mac) and size; ⌘+ / ⌘− / ⌘0 change the size.
+都在 Mac 上的 `~/Library/Application Support/dev.waerden.paneline/`：`connections.json`（手动添加的主机）、
+`settings.json`、`friends.json`（好友与群组）、`drafts.json`（未发送的草稿）、`sent.jsonl`（转发记录：时间、谁到谁、
+长度，不含正文）。
+
+在服务器上：一个空闲的 `_paneline` session；好友的 session 上有一个 `@paneline_id` 选项（改名后还能认出它）；
+以及你选择安装时的 `~/.local/bin/paneline`。
+
+## 已知限制
+
+- 语音输入还没有实现。
+- 没有深色外观（终端区有 16 套配色）。
+- 一个窗口有多个 pane 时一次只显示一个。
+- 未知主机指纹和密钥口令不在应用内处理：先在终端里 `ssh` 一次，或使用 ssh-agent。
