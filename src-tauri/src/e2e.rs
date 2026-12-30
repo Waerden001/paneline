@@ -262,9 +262,14 @@ async fn create_tag_rename_and_kill_an_agent() {
         )
         .await
         .unwrap();
-    let a = wait("the new agent", 10, || sink.agent("newbie")).await;
+    // (Right after the session is made, tmux can still report the server's own directory for
+    // the pane: its shell hasn't started yet. The next poll has the real one.)
+    let a = wait("the new agent in its directory", 10, || {
+        sink.agent("newbie")
+            .filter(|a| a.cwd == work.to_string_lossy())
+    })
+    .await;
     assert_eq!(a.sessions, ["newbie"]);
-    assert_eq!(a.cwd, work.to_string_lossy());
     wait("its command to run", 15, || {
         server
             .screen("newbie")
@@ -278,12 +283,14 @@ async fn create_tag_rename_and_kill_an_agent() {
         .create_agent(HOST, "at-home", Some("~/"), None)
         .await
         .unwrap();
-    let home = std::env::var("HOME").unwrap();
-    let h = wait("the second agent", 10, || sink.agent("at-home")).await;
-    assert_eq!(
-        PathBuf::from(h.cwd).canonicalize().unwrap(),
-        PathBuf::from(home).canonicalize().unwrap()
-    );
+    let home = PathBuf::from(std::env::var("HOME").unwrap())
+        .canonicalize()
+        .unwrap();
+    wait("the second agent at home", 10, || {
+        sink.agent("at-home")
+            .filter(|a| PathBuf::from(&a.cwd).canonicalize().ok().as_ref() == Some(&home))
+    })
+    .await;
 
     // Names that are taken (by a session or by a group) or malformed are refused.
     for bad in ["newbie", "grp", "a b", "_hidden", ""] {
