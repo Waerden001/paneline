@@ -85,7 +85,7 @@ paneline who                                                   # 可以发给谁
 
 发布页：<https://github.com/Waerden001/paneline/releases>，本分支的版本以 `claude-v` 开头（标为 pre-release）。
 
-- **macOS**（Apple silicon 与 Intel 通用）：`PaneLine-<版本>-universal.dmg`。应用没有公证，第一次打开要右键选"打开"，
+- **macOS** 11 及以上（Apple silicon 与 Intel 通用）：`PaneLine-<版本>-universal.dmg`。应用没有公证，第一次打开要右键选"打开"，
   或执行 `xattr -dr com.apple.quarantine /Applications/PaneLine.app`。macOS 默认的文件系统不区分大小写，
   所以 `PaneLine.app` 和上游的 `Paneline.app` 不能同时放在 `/Applications`；两者的配置目录不同，互不影响。
 - **Windows**（x64）：`PaneLine-<版本>-windows-x64-setup.exe`。安装包没有签名，SmartScreen 提示时选"更多信息 → 仍要运行"。

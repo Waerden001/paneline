@@ -80,9 +80,13 @@ jobs:
       # The Rust build embeds the built frontend (frontendDist = ../build).
       - name: Frontend build
         run: npm run build
-      # With `voice`, as the release is built: whisper.cpp compiles here (cmake, Xcode's clang).
+      # With `voice`, as the release is built: whisper.cpp compiles here (cmake, Xcode's clang),
+      # for the same minimum macOS as the bundle (`minimumSystemVersion` in tauri.conf.json;
+      # whisper.cpp needs std::filesystem, which older targets don't have).
       - name: Clippy
         working-directory: src-tauri
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: cargo clippy --all-targets --features voice --locked -- -D warnings
       # The end-to-end tests need tmux, which takes Homebrew a long time to provide on this
       # machine type; they run on Linux above.
