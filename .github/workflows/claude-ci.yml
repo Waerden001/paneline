@@ -17,8 +17,9 @@ concurrency:
 jobs:
   check:
     name: macOS (format, types, lint, tests)
-    # macOS: the Tauri crate links against the system WebKit.
-    runs-on: macos-latest
+    # macOS: the Tauri crate links against the system WebKit. An Intel machine: GitHub's
+    # arm64 macOS runners are short of capacity (queued jobs get cancelled after 15 minutes).
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
