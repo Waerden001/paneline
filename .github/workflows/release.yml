@@ -22,6 +22,32 @@ permissions:
   contents: read
 
 jobs:
+  # Keep the isolated real-tmux test mandatory without building Homebrew's
+  # dependency tree on an Intel Mac. The desktop jobs can start immediately.
+  integration:
+    name: Test real tmux input and session isolation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
+        with:
+          toolchain: stable
+      - name: Ensure tmux is installed
+        run: |
+          if ! command -v tmux; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends tmux
+          fi
+          tmux -V
+      - name: Verify the default socket stays isolated and the received bytes match
+        working-directory: src-tauri
+        run: cargo test --locked --no-default-features --test tmux_delivery -- --exact isolated_tmux
+
   build:
     name: Build ${{ matrix.platform }}
     runs-on: ${{ matrix.runner }}
@@ -50,12 +76,9 @@ jobs:
         with:
           toolchain: stable
           targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
-      - name: Install tmux
-        if: runner.os == 'macOS'
-        run: command -v tmux || brew install tmux
       - name: Test core
         working-directory: src-tauri
-        run: cargo test --locked --no-default-features
+        run: cargo test --locked --no-default-features --lib
       - name: Build universal DMG and ZIP
         if: runner.os == 'macOS'
         run: ./scripts/build-mac.sh --universal
@@ -73,7 +96,7 @@ jobs:
 
   release:
     if: (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main')
-    needs: build
+    needs: [integration, build]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency: paneline-publish
