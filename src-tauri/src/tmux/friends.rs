@@ -41,7 +41,7 @@ fn format_row() -> String {
         "#{destroy-unattached}",
         "#{pane_current_path}",
     ]
-    .join("\x1f")
+    .join(protocol::SEP)
 }
 
 #[derive(Debug)]
@@ -346,7 +346,7 @@ mod tests {
             "off",
             "/tmp/a b",
         ]
-        .join("\x1f");
+        .join(protocol::SEP);
         let row = parse(&line).unwrap();
         assert!(!row.paused && row.bracketed && !row.volatile);
         assert_eq!(row.peer.directory, "/tmp/a b");
