@@ -90,9 +90,13 @@ jobs:
         run: cargo clippy --all-targets --features voice --locked -- -D warnings
       # The end-to-end tests need tmux, which takes Homebrew a long time to provide on this
       # machine type; they run on Linux above.
+      # With `voice` too, so that the test binary is linked with whisper.cpp and Metal: what
+      # the release build links.
       - name: Tests (without the tmux ones)
         working-directory: src-tauri
-        run: "cargo test --locked -- --skip e2e::"
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: "cargo test --features voice --locked -- --skip e2e::"
 
   windows:
     name: Windows (compiles, lint)
