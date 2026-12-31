@@ -1,6 +1,6 @@
 [package]
 name = "paneline"
-version = "0.6.1"
+version = "0.6.2"
 description = "PaneLine: instant messaging with agents in tmux sessions"
 authors = ["you"]
 edition = "2024"
@@ -24,6 +24,7 @@ app = [
     "dep:tauri-build",
     "dep:tauri-plugin-opener",
     "dep:tauri-plugin-notification",
+    "dep:tauri-plugin-single-instance",
 ]
 # Local speech recognition for the input line (whisper.cpp, compiled in). Off by default so
 # that plain checks need no C++ toolchain for the target; release builds turn it on.
@@ -45,11 +46,21 @@ base64 = "0.23.1"
 uuid = { version = "1.29.3", features = ["v4"] }
 tauri-plugin-notification = { version = "2", optional = true }
 whisper-rs = { version = "0.16", optional = true }
+tauri-plugin-single-instance = { version = "2", optional = true }
 
 
 # whisper.cpp runs on the GPU (Metal) on a Mac.
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16", optional = true, features = ["metal"] }
+
+# A job object that ends our ssh processes with us, however we end (see job.rs).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 # Tests only: a loopback listener standing in for a speech recognition server. The app itself

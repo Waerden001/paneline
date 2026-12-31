@@ -6,6 +6,8 @@ mod commands;
 mod e2e;
 pub mod error;
 pub mod files;
+#[cfg(all(feature = "app", windows))]
+mod job;
 pub mod lang;
 pub mod settings;
 pub mod ssh;
@@ -25,7 +27,14 @@ use tauri::{Manager as _, RunEvent, WindowEvent};
 #[cfg(feature = "app")]
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    job::end_children_with_us();
     tauri::Builder::default()
+        // First: a second launch shows the window of the one already running, instead of
+        // becoming another PaneLine with its own connections to the same sessions.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            tray::show_main(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
@@ -126,6 +135,18 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             RunEvent::Reopen { .. } => tray::show_main(app),
             RunEvent::ExitRequested { .. } => tray::set_quitting(),
+            // Leaving: detach from every session and host first, so that no client of ours
+            // stays attached there. (What a clean exit can't cover is job.rs's part.)
+            RunEvent::Exit => {
+                let state = app.state::<state::AppState>();
+                state.voice.cancel_download();
+                tauri::async_runtime::block_on(async {
+                    let _ = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                        tokio::join!(state.tmux.disconnect_all(), state.roster.shutdown());
+                    })
+                    .await;
+                });
+            }
             _ => {
                 let _ = app;
             }

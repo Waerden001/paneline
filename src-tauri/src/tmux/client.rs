@@ -641,11 +641,24 @@ impl Conn {
             .await
     }
 
-    /// Remembers the size (re-sent on every attach); applies it now if attached.
+    /// Remembers the size (re-sent on every attach); applies it now if attached, and makes
+    /// this client the one that decides the window's size.
+    ///
+    /// With `window-size latest` (tmux's default) and several clients on a window, only the
+    /// "latest" client's size counts. A terminal client becomes the latest by typing; a
+    /// control client only by attaching, so one that attached earlier than another could
+    /// never resize the window again. Selecting its own session once more (`switch-client`
+    /// with no target) makes it the latest without detaching anyone. Sent after the size, so
+    /// the window changes once.
     pub(crate) async fn resize(&self, cols: u16, rows: u16) -> AppResult<()> {
         *lock(&self.size) = Some((cols, rows));
         match self.live() {
-            Ok(s) => s.exec(refresh_client_cmd(cols, rows)).await.map(|_| ()),
+            Ok(s) => {
+                let sized = s.exec(refresh_client_cmd(cols, rows)).await.map(|_| ());
+                // Best effort: a tmux that refuses this still got the size.
+                s.submit("switch-client".into(), 1, Box::new(|_| {}));
+                sized
+            }
             Err(_) => Ok(()),
         }
     }

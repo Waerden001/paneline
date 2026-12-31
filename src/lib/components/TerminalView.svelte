@@ -23,7 +23,7 @@
   const MIN_ROWS = 5;
 
   /** Measure the area, request the client size (debounced) and size the terminal to the pane. */
-  function fit() {
+  function fit(claim = false) {
     if (!container || !connId || !paneId) return;
     const entry = terminals.get(connId, paneId);
     if (!entry || container.clientWidth === 0 || container.clientHeight === 0)
@@ -38,7 +38,7 @@
     )
       return;
     if (dims.cols >= MIN_COLS && dims.rows >= MIN_ROWS)
-      app.requestResize(connId, dims.cols, dims.rows);
+      app.requestResize(connId, dims.cols, dims.rows, claim);
     // tmux decides the pane size (splits, other clients); mirror it so wrapping matches.
     const p = pane;
     const cols = p && p.width > 0 ? p.width : dims.cols;
@@ -62,8 +62,10 @@
     untrack(() => {
       const { entry, needsRestore } = terminals.attach(id, pid, el);
       // Size it first, so the redraw is laid out for the pane's size; a pane coming into view
-      // is redrawn now rather than after the settle delay of a live resize.
-      fit();
+      // is redrawn now rather than after the settle delay of a live resize. Coming into view
+      // also claims the pane's size for this window (see `app.requestResize`).
+      fit(true);
+      terminals.syncMouse(id, pid);
       const resized = terminals.cancelResync(id, pid);
       if ((needsRestore || resized) && app.byId(id)?.status === "connected")
         api.requestRestore(id, pid).catch((e) => app.flash(errText(e)));
@@ -73,6 +75,18 @@
       if (app.isRaw(id, pid)) entry.term.focus();
       else app.focusComposer();
     });
+  });
+
+  // Back in front with a chat in view: this window decides its pane's size again (another
+  // client, e.g. a terminal attached to the same session, may have taken it meanwhile).
+  $effect(() => {
+    if (app.appActive) untrack(() => fit(true));
+  });
+
+  // Raw mode hands the mouse to the pane's program; the input box keeps it here.
+  $effect(() => {
+    void raw;
+    if (connId && paneId) terminals.syncMouse(connId, paneId);
   });
 
   // Follow pane size changes from layout snapshots.

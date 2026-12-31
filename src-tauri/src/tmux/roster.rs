@@ -367,6 +367,19 @@ impl Roster {
         Ok(())
     }
 
+    /// Close every link (the app is quitting) and wait until they have detached.
+    pub async fn shutdown(&self) {
+        let links: Vec<Arc<Link>> = lock(&self.links).drain().map(|(_, l)| l).collect();
+        let mut stops = tokio::task::JoinSet::new();
+        for link in links {
+            link.stop.send_replace(true);
+            if let Some(conn) = lock(&link.conn).clone() {
+                stops.spawn(async move { conn.stop().await });
+            }
+        }
+        while stops.join_next().await.is_some() {}
+    }
+
     fn link(&self, host_id: &str) -> AppResult<Arc<Link>> {
         lock(&self.links)
             .get(host_id)

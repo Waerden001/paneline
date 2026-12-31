@@ -35,7 +35,15 @@ export interface TermEntry {
    * A restore is being written: the terminal is reset to the normal screen and then put back
    * on the screen the pane is on. Those switches are ours, not the program's.
    */
-  restoring: boolean;
+  restoring: boolean; /**
+   * What the pane's program asked of the mouse: a tracking mode (DECSET 1000 / 1002 / 1003; 9 is
+   * the old click-only one) and SGR coordinates (1006). In raw mode xterm does as asked. In
+   * input-box mode it is not told: the mouse then selects and scrolls here, and only the
+   * wheel is passed on (see `create`).
+   */
+  mouse: { tracking: number | null; sgr: boolean };
+  /** Wheel movement not yet turned into a report (pixels). */
+  wheel: number;
 }
 
 export interface TerminalHooks {
@@ -57,7 +65,19 @@ export interface TerminalHooks {
   onData(connId: string, paneId: string, data: string): void;
   /** Live output of a pane (not restores), for activity and bell detection. */
   onOutput(connId: string, paneId: string, bytes: Uint8Array): void;
+  /**
+   * The wheel was turned over a pane whose program takes the mouse, in input-box mode: mouse
+   * reports for the program (it scrolls its own view; the terminal has nothing to scroll).
+   */
+  onWheel(connId: string, paneId: string, data: string): void;
 }
+
+/** DECSET modes that make a terminal report the mouse to the program. */
+const MOUSE_TRACKING = [9, 1000, 1002, 1003];
+/** A private-mode number no program uses: marks the mode changes this file writes itself. */
+const OWN_MARK = 99999;
+/** Wheel pixels per report: about one notch of a mouse wheel. */
+const WHEEL_STEP = 40;
 
 /** localStorage key: "dom" keeps the DOM renderer everywhere (an escape hatch for a bad GPU driver). */
 const RENDERER_KEY = "paneline.renderer";
@@ -304,6 +324,7 @@ class TerminalRegistry {
     if (entry) {
       entry.stale = false;
       entry.restoring = true;
+      entry.mouse = { tracking: null, sgr: false }; // the redraw says again what is on
       entry.term.reset();
       if (pre) entry.term.write(pre);
       entry.term.write(data);
@@ -386,6 +407,22 @@ class TerminalRegistry {
   private endRestore(entry: TermEntry) {
     entry.restoring = false;
     this.syncAlt(entry, true);
+    this.syncMouse(entry.connId, entry.paneId);
+  }
+
+  /**
+   * Make xterm's mouse reporting match the mode: on, as the program asked, in raw mode; off in
+   * input-box mode. Call when raw mode changes for the pane.
+   */
+  syncMouse(connId: string, paneId: string): void {
+    const entry = this.entries.get(keyOf(connId, paneId));
+    if (!entry || !this.hooks) return;
+    const want = this.hooks.isRaw(connId, paneId) ? entry.mouse.tracking : null;
+    // Resetting any tracking mode turns reporting off; the mark tells our parser hook that
+    // this is not the program speaking.
+    entry.term.write(
+      want === null ? `\x1b[?1000;${OWN_MARK}l` : `\x1b[?${want};${OWN_MARK}h`,
+    );
   }
 
   private create(connId: string, paneId: string): TermEntry {
@@ -420,6 +457,8 @@ class TerminalRegistry {
       alternate: false,
       stale: false,
       restoring: false,
+      mouse: { tracking: null, sgr: false },
+      wheel: 0,
     };
 
     // xterm draws no cursor until the terminal has been focused or switched screens once. In
@@ -452,6 +491,70 @@ class TerminalRegistry {
 
     term.buffer.onBufferChange(() => this.syncAlt(entry));
     term.onWriteParsed(() => this.syncAlt(entry));
+
+    // The mouse. A program such as Codex asks the terminal to report the mouse to it; xterm
+    // then stops selecting text and scrolling. That is right in raw mode. In input-box mode
+    // the user is reading: the request is noted but kept from xterm, so dragging selects (and
+    // the selection can be copied or forwarded), and the wheel is passed on by hand below.
+    const privateMode = (set: boolean) => (params: (number | number[])[]) => {
+      const ps = params.map((x) => (Array.isArray(x) ? x[0] : x));
+      if (ps.includes(OWN_MARK)) return false; // written by syncMouse: let xterm act on it
+      const tracking = ps.filter((x) => MOUSE_TRACKING.includes(x));
+      if (tracking.length > 0)
+        entry.mouse.tracking = set ? tracking[tracking.length - 1] : null;
+      if (ps.includes(1006)) entry.mouse.sgr = set;
+      if (!set || tracking.length === 0) return false;
+      if (this.hooks?.isRaw(connId, paneId)) return false;
+      if (tracking.length === ps.length) return true; // only mouse modes: xterm never hears
+      // Mixed with other modes: xterm must see those, so it turns reporting on; undo that.
+      queueMicrotask(() => this.syncMouse(connId, paneId));
+      return false;
+    };
+    term.parser.registerCsiHandler(
+      { prefix: "?", final: "h" },
+      privateMode(true),
+    );
+    term.parser.registerCsiHandler(
+      { prefix: "?", final: "l" },
+      privateMode(false),
+    );
+    el.addEventListener(
+      "wheel",
+      (ev) => {
+        if (!this.hooks || this.hooks.isRaw(connId, paneId)) return; // xterm reports it
+        const mode = entry.mouse.tracking;
+        if (mode === null || mode === 9) return; // the program doesn't take the wheel
+        ev.preventDefault();
+        ev.stopPropagation();
+        entry.wheel +=
+          ev.deltaMode === 1
+            ? ev.deltaY * WHEEL_STEP
+            : ev.deltaMode === 2
+              ? ev.deltaY * WHEEL_STEP * term.rows
+              : ev.deltaY;
+        const steps = Math.trunc(entry.wheel / WHEEL_STEP);
+        if (steps === 0) return;
+        entry.wheel -= steps * WHEEL_STEP;
+        // The cell under the pointer, 1-based.
+        const r = (
+          el.querySelector(".xterm-screen") ?? el
+        ).getBoundingClientRect();
+        const cell = (pos: number, size: number, n: number) =>
+          Math.min(n, Math.max(1, Math.floor((pos / (size || 1)) * n) + 1));
+        const col = cell(ev.clientX - r.left, r.width, term.cols);
+        const row = cell(ev.clientY - r.top, r.height, term.rows);
+        const button = steps < 0 ? 64 : 65; // wheel up / down
+        const one = entry.mouse.sgr
+          ? `\x1b[<${button};${col};${row}M`
+          : `\x1b[M${String.fromCharCode(32 + button, 32 + Math.min(col, 223), 32 + Math.min(row, 223))}`;
+        this.hooks.onWheel(
+          connId,
+          paneId,
+          one.repeat(Math.min(Math.abs(steps), 5)),
+        );
+      },
+      { capture: true, passive: false },
+    );
 
     term.onData((data) => {
       if (this.hooks?.isRaw(connId, paneId))

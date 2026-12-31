@@ -1110,6 +1110,9 @@ class AppStore {
       },
       redirectToComposer: () => this.focusComposer(),
       onData: (connId, paneId, data) => this.queueRaw(connId, paneId, data),
+      // Scrolling a program's own view is reading, not an interaction.
+      onWheel: (connId, paneId, data) =>
+        this.queueRaw(connId, paneId, data, false),
       onOutput: (connId, paneId, bytes) =>
         this.onPaneOutput(connId, paneId, bytes),
     };
@@ -1502,9 +1505,21 @@ class AppStore {
   }
 
   /** Debounced client resize for a connection. */
-  requestResize(connId: string, cols: number, rows: number): void {
+  /**
+   * `claim`: send it even if the size is the one sent last. tmux lets only one client decide
+   * a window's size, the one that attached or asked last (see `Conn::resize` in client.rs);
+   * a chat that comes into view, or the app coming back to the front, asks again so the
+   * pane follows this window rather than another client's.
+   */
+  requestResize(
+    connId: string,
+    cols: number,
+    rows: number,
+    claim = false,
+  ): void {
     const prev = this.lastSize.get(connId);
-    if (prev && prev.sent && prev.cols === cols && prev.rows === rows) return;
+    if (!claim && prev && prev.sent && prev.cols === cols && prev.rows === rows)
+      return;
     this.lastSize.set(connId, { cols, rows, sent: false });
     clearTimeout(this.resizeTimers.get(connId));
     this.resizeTimers.set(
@@ -1691,10 +1706,15 @@ class AppStore {
   private sendQueues = new Map<string, SendItem[]>();
   private sendBusy = new Set<string>();
 
-  private queueRaw(connId: string, paneId: string, data: string): void {
+  private queueRaw(
+    connId: string,
+    paneId: string,
+    data: string,
+    interaction = true,
+  ): void {
     // Keys typed straight into the pane are an interaction too (they don't announce a reply).
     const friendId = this.byId(connId)?.friendId;
-    if (friendId) this.touchUsed(friendId, false, false);
+    if (friendId && interaction) this.touchUsed(friendId, false, false);
     const q = this.sendQueues.get(connId) ?? [];
     const last = q[q.length - 1];
     if (last?.kind === "raw" && last.paneId === paneId) last.data += data;

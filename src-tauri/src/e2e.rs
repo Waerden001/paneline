@@ -708,3 +708,89 @@ async fn draft_files_are_read_from_the_host() {
     // Whether `paneline` is on this machine's PATH is not ours to assert; the call works.
     crate::files::cli_installed(&t).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resize_takes_the_window_back_from_a_later_client() {
+    let server = Server::new();
+    server.ok(&[
+        "new-session",
+        "-d",
+        "-s",
+        "solo",
+        "-x",
+        "80",
+        "-y",
+        "24",
+        "sh",
+    ]);
+    let size = || {
+        server
+            .ok(&[
+                "list-windows",
+                "-t",
+                "=solo",
+                "-F",
+                "#{window_width}x#{window_height}",
+            ])
+            .trim()
+            .to_string()
+    };
+    let sink = Arc::new(Sink::default());
+    let manager = Manager::new(sink.clone());
+    let connected = |id: String| {
+        let sink = sink.clone();
+        async move {
+            wait("the connection", 10, || {
+                sink.all::<StateEvent>(EV_STATE)
+                    .into_iter()
+                    .rfind(|e| e.conn_id == id && e.status == ConnStatus::Connected)
+            })
+            .await;
+        }
+    };
+
+    // An older client (a chat left open, another PaneLine) and a newer one on the same session.
+    let old = manager
+        .connect_with(server.target(), "solo".into(), true)
+        .await
+        .unwrap();
+    connected(old.clone()).await;
+    manager.resize(&old, 100, 30).await.unwrap();
+    wait("the first size", 10, || (size() == "100x30").then_some(())).await;
+
+    let new = manager
+        .connect_with(server.target(), "solo".into(), true)
+        .await
+        .unwrap();
+    connected(new.clone()).await;
+    manager.resize(&new, 120, 40).await.unwrap();
+    wait("the newer client's size", 10, || {
+        (size() == "120x40").then_some(())
+    })
+    .await;
+
+    // tmux listens to the client that attached last; a resize from the older one claims the
+    // window back (without it the window would stay 120x40).
+    manager.resize(&old, 90, 28).await.unwrap();
+    wait("the older client's size", 10, || {
+        (size() == "90x28").then_some(())
+    })
+    .await;
+    manager.resize(&new, 130, 42).await.unwrap();
+    wait("the newer client again", 10, || {
+        (size() == "130x42").then_some(())
+    })
+    .await;
+
+    // Quitting detaches everything we attached.
+    manager.disconnect_all().await;
+    wait("no client left", 10, || {
+        server
+            .ok(&["list-clients", "-F", "#{client_name}"])
+            .trim()
+            .is_empty()
+            .then_some(())
+    })
+    .await;
+    assert!(server.tmux(&["has-session", "-t", "=solo"]).0);
+}

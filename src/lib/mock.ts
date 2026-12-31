@@ -257,6 +257,8 @@ export function createMockBackend(): { api: Api; events: Events } {
       dropModels: () => voiceInstalled.clear(),
       transcribes: () => transcribeCalls,
       inputs: () => inputCalls,
+      // Everything sent as raw input (keys in raw mode, wheel reports), concatenated.
+      raw: () => rawLog,
     };
   }
   function on<T>(set: Set<Listener<T>>, cb: Listener<T>) {
@@ -343,6 +345,7 @@ export function createMockBackend(): { api: Api; events: Events } {
   } | null = null;
   let transcribeCalls = 0;
   let inputCalls = 0;
+  let rawLog = "";
   const emitVoice = (e: VoiceDownloadEvent) =>
     listeners.voiceDownload.forEach((cb) => cb(e));
   const voiceStatus = (): VoiceStatus => ({
@@ -915,7 +918,10 @@ export function createMockBackend(): { api: Api; events: Events } {
     if (a) {
       const lines = agentScreen(a);
       const [x, y] = agentCursor(a, lines);
-      restore(c, c.windows[0].panes[0], lines.join("\r\n"), x, y);
+      // Like the real Codex, the mock one asks the terminal to report the mouse to it
+      // (button-event tracking, SGR coordinates); a redraw carries the pane's modes.
+      const modes = a.command === "codex" ? "\x1b[?1002h\x1b[?1006h" : "";
+      restore(c, c.windows[0].panes[0], lines.join("\r\n") + modes, x, y);
       return;
     }
     const [w1, w2, ...rest] = c.windows;
@@ -1718,6 +1724,7 @@ export function createMockBackend(): { api: Api; events: Events } {
       prompt(c, p, cmd);
     },
     sendRaw: async (connId, paneId, data) => {
+      rawLog += data;
       const { c, p } = find(connId, paneId);
       if (p.agent) {
         // A key press answers whatever the agent was asking.

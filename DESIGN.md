@@ -160,6 +160,30 @@ cd .. && scripts/check-mac.sh    # type-check and lint the Tauri layer for macOS
 scripts/check-win.sh             # the same for Windows
 ```
 
+### Whose size, and what stays behind
+
+tmux's default `window-size latest` lets one client decide a window's size: among terminal
+clients the one typed in last; a control client only when it attaches. So a chat connection
+that attached before another client could never resize the window again. `Conn::resize`
+therefore follows the size with `switch-client` (no target: its own session again), which
+makes it the deciding client without detaching anyone, and the UI asks again (`claim`) when
+a chat comes into view or the app comes back to the front.
+
+No client of ours may stay attached once we are gone: an orphan keeps a session's size
+pinned for days. Three layers: `RunEvent::Exit` detaches every chat and link; on Windows,
+where children outlive a parent that is killed, `job.rs` puts the process in a kill-on-close
+job; and `tauri-plugin-single-instance` keeps a second launch from becoming a second set of
+connections.
+
+### The mouse
+
+A program may ask the terminal to report the mouse (Codex does). In raw mode xterm does as
+asked. In input-box mode `terminals.ts` notes the request but keeps it from xterm (a CSI
+hook), so dragging selects text; a wheel listener turns the wheel into mouse reports for the
+program, which scrolls its own view. `syncMouse` applies the right state when raw mode
+changes or a pane is redrawn; its own mode changes carry a marker parameter so the hook
+doesn't take them for the program's.
+
 ### When raw mode switches on by itself
 
 Raw mode (every key goes to the pane) is what the user chose, else automatic: on while a
